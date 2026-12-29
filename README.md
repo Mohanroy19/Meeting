@@ -208,24 +208,29 @@ curl https://<your-server-host>/health
 
 ### 2. Deploy the client (Vercel, Netlify, Cloudflare Pages, or any static host)
 
+The client is a static Vite SPA. It contains **no backend**: `POST /api/rooms`, `GET /api/rooms/:roomId`, `GET /api/ice-servers`, and the `/ws` WebSocket are all served by the Node signaling server from step 1. Vercel Functions are not used for `/api/rooms` because rooms and WebSocket connections live in the signaling server's in-memory, long-lived process — the Vercel deployment hosts only the frontend.
+
 Build settings:
 
-- **Root directory:** `client/`
+- **Root directory:** `client/` (recommended) — deploying from the repository root also works because the root `vercel.json` sets the install/build commands and `client/dist` as the output directory.
 - **Build command:** `npm run build`
 - **Output directory:** `dist`
-- **Environment variable:** `VITE_SERVER_URL=https://<your-server-host>` (no trailing slash needed; optional `VITE_APP_NAME`). This is inlined at build time — redeploy the client after changing it.
-- **SPA rewrite / fallback:** every route such as `/room/<roomId>` must serve `/index.html`, otherwise opening an invite link directly returns the host's 404 page.
+- **Environment variable:** `VITE_SERVER_URL=https://<your-server-host>` (the deployed signaling server from step 1, no trailing slash; optional `VITE_APP_NAME`). This is inlined at **build time** — changing it requires a new build/redeploy. If it is left empty, the built app calls relative `/api/rooms` on the static host itself, which returns **404**.
+- **SPA rewrite / fallback:** every route such as `/room/<roomId>` must serve `/index.html`, otherwise opening an invite link directly returns the host's 404 page. Vercel's Vite preset does **not** add this automatically; the checked-in `client/vercel.json` (and root `vercel.json`) rewrites app routes to `/index.html` while leaving `/api/*`, `/health`, `/ws`, and `/assets/*` untouched.
 
 > Deploy the server first and set the client's `VITE_SERVER_URL` at the same time. Then set the server's `ALLOWED_ORIGINS` to the final client origin (for example `https://meeting.example.com`). If the client origin changes (preview deployments, custom domains), add that exact origin to `ALLOWED_ORIGINS` or WebSocket upgrades and CORS requests will be rejected.
 
+Vercel setup checklist:
+
+1. Deploy `server/` using one of the hosts above and confirm `https://<your-server-host>/health` returns `{"status":"ok"}`.
+2. On the server host, set `ALLOWED_ORIGINS=https://<your-vercel-origin>` (for example `https://meeting-indol-omega.vercel.app`) and redeploy/restart it. Include custom domains or preview origins as a comma-separated list if needed; origins must be exact (`scheme://host[:port]`, no path, no trailing slash).
+3. In the Vercel project → **Settings → Environment Variables**, add `VITE_SERVER_URL` = `https://<your-server-host>` for **Production** (and **Preview** if you use preview deployments). Do not put TURN credentials here; TURN env vars belong on the signaling server.
+4. Redeploy the Vercel project: **Deployments → ⋯ → Redeploy** with the existing build cache disabled (or push a commit). `VITE_*` variables are baked into the bundle during the build, so an already-built deployment keeps calling the old URL until it is rebuilt.
+5. Verify: `POST https://<your-vercel-origin>/api/...` is no longer used; the browser's Network tab shows `POST https://<your-server-host>/api/rooms` → `201` and a `wss://<your-server-host>/ws` connection. Opening `https://<your-vercel-origin>/room/<roomId>` directly returns the app HTML (`200`), not a 404.
+
 Examples of the SPA fallback:
 
-- **Vercel:** with the Vite framework preset, static files are served and unknown paths fall back to `/index.html`. If you configure rewrites manually, add a `vercel.json` in `client/`:
-  ```json
-  {
-    "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
-  }
-  ```
+- **Vercel:** `client/vercel.json` (used when the project root directory is `client/`) and the root `vercel.json` (used when deploying from the repository root) contain the rewrite. They are applied automatically on deploy; no dashboard rewrite is needed.
 - **Netlify:** add `client/public/_redirects` (copied into `dist/` by Vite):
   ```
   /*    /index.html   200
@@ -275,6 +280,8 @@ Notes:
 |---|---|
 | Lobby says camera/microphone were blocked, or the app is receive-only | The page is not in a secure context or permission was denied. Use `http://localhost` or HTTPS (not a plain-HTTP LAN IP such as `http://192.168.x.x`). Check the browser's site permissions and OS camera/mic privacy settings. The app intentionally falls back to audio-only or receive-only rather than failing. |
 | Call stays on "Connecting…" or keeps showing "Reconnecting…" then "Connection lost" | A direct P2P path could not be established (symmetric NAT, firewall blocking UDP, restrictive corporate network). Configure TURN on the server (all three TURN variables) with a `turns:` endpoint, restart, and retry. Also make sure both browsers can reach `https://<server>/api/ice-servers` and the WebSocket upgrade to `/ws` succeeds (browser dev tools → Network → WS). |
+| `POST /api/rooms` returns 404 on a hosted client (for example Vercel) | The client was built with `VITE_SERVER_URL` empty, so it requested `/api/rooms` from the static host, which has no backend. Deploy the signaling server, set `VITE_SERVER_URL` to its HTTPS origin in the client host's environment variables, redeploy the client, and add the client origin to the server's `ALLOWED_ORIGINS`. |
+| Opening an invite link (`/room/<roomId>`) directly returns 404 | The static host has no SPA fallback. Vercel picks up `client/vercel.json` (root directory `client/`) or the root `vercel.json`; redeploy after these files are present. On Netlify/Cloudflare add the `_redirects` rule shown above. |
 | Room page shows "Meeting not found" for a brand-new link | The room expired (empty rooms are removed after `ROOM_GRACE_MS`, default 10 minutes) or the server restarted/slept, which clears in-memory rooms. Create a new meeting. On free hosting tiers, cold starts/sleeps cause this — use an always-on instance for real use. |
 | "Connection lost" right after opening a meeting on a hosted server | The free instance was cold-starting and dropped the WebSocket, or a proxy timed out the connection. Wait for the instance to wake, then use **Rejoin** or reload. Check the server logs and health endpoint. |
 | First request or first join takes 30–60 seconds | The hosting platform put the server to sleep (cold start). The instance needs to boot before `/health`, REST, and WebSocket traffic respond. Use an always-on plan or keep the service warm. |

@@ -21,6 +21,9 @@ playwright/.cache/
 *.log
 npm-debug.log*
 
+# Vercel CLI / project metadata
+.vercel/
+
 # OS / editor
 .DS_Store
 Thumbs.db
