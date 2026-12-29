@@ -192,4 +192,61 @@ describe("VideoTile", () => {
     rerender(<VideoTile stream={null} name="" mediaState={OFF} isLocal participant="local" />);
     expect(screen.getAllByText("You").length).toBeGreaterThan(0);
   });
+
+  it("uses the peer id for stable test ids in a group call", () => {
+    const stream = streamOf("audio", "video");
+    render(
+      <VideoTile
+        stream={stream}
+        name="Grace"
+        mediaState={ON}
+        peerId="p2"
+        participant="remote"
+      />,
+    );
+    expect(screen.getByTestId("tile-p2")).toHaveAccessibleName("Grace's tile");
+    expect(screen.getByTestId("video-p2")).toBeInTheDocument();
+  });
+
+  it("shows a role badge only for hosts and co-hosts", () => {
+    const { rerender } = render(
+      <VideoTile stream={null} name="Ada" mediaState={OFF} role="host" participant="remote" />,
+    );
+    expect(screen.getByText("Host")).toBeInTheDocument();
+
+    rerender(
+      <VideoTile stream={null} name="Ada" mediaState={OFF} role="co-host" participant="remote" />,
+    );
+    expect(screen.getByText("Co-host")).toBeInTheDocument();
+
+    rerender(
+      <VideoTile stream={null} name="Ada" mediaState={OFF} role="participant" participant="remote" />,
+    );
+    expect(screen.queryByText("Host")).not.toBeInTheDocument();
+    expect(screen.queryByText("Co-host")).not.toBeInTheDocument();
+  });
+
+  it("shows a per-peer status note such as Reconnecting…", () => {
+    const { rerender } = render(
+      <VideoTile
+        stream={streamOf("audio", "video")}
+        name="Grace"
+        mediaState={ON}
+        statusNote="Reconnecting…"
+        participant="remote"
+      />,
+    );
+    expect(screen.getByTestId("tile-status")).toHaveTextContent("Reconnecting…");
+
+    rerender(
+      <VideoTile
+        stream={streamOf("audio", "video")}
+        name="Grace"
+        mediaState={ON}
+        statusNote={null}
+        participant="remote"
+      />,
+    );
+    expect(screen.queryByTestId("tile-status")).not.toBeInTheDocument();
+  });
 });

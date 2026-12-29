@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiErrorMessage, createRoom } from "./api";
+import { saveHostToken } from "./hostToken";
 import { roomPath } from "./roomLink";
 
 export interface StartNewMeeting {
@@ -14,7 +15,8 @@ export interface StartNewMeeting {
 
 /**
  * Shared "New meeting" action used on the landing page and the not-found
- * screen: POST /api/rooms, then navigate to `/room/<roomId>`.
+ * screen: POST /api/rooms, save the returned host token in sessionStorage,
+ * then navigate to `/room/<roomId>`.
  */
 export function useStartNewMeeting(): StartNewMeeting {
   const navigate = useNavigate();
@@ -36,8 +38,10 @@ export function useStartNewMeeting(): StartNewMeeting {
     setStarting(true);
     setError(null);
     try {
-      const { roomId } = await createRoom();
+      const { roomId, hostToken } = await createRoom();
       if (!mounted.current) return;
+      // Save before navigating so the room page can claim host on join.
+      saveHostToken(roomId, hostToken);
       navigate(roomPath(roomId));
     } catch (caught) {
       if (!mounted.current) return;

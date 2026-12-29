@@ -58,10 +58,15 @@ async function expectApiError(
 }
 
 describe("createRoom", () => {
-  it("POSTs /api/rooms and returns the room ID", async () => {
-    fetchMock.mockResolvedValue(jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv" }));
+  it("POSTs /api/rooms and returns the room ID and host token", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv", hostToken: "tok_123" }),
+    );
 
-    await expect(createRoom()).resolves.toEqual({ roomId: "AbCdEfGhIjKlMnOpQrStUv" });
+    await expect(createRoom()).resolves.toEqual({
+      roomId: "AbCdEfGhIjKlMnOpQrStUv",
+      hostToken: "tok_123",
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/rooms");
@@ -71,7 +76,9 @@ describe("createRoom", () => {
 
   it("uses VITE_SERVER_URL when configured", async () => {
     vi.stubEnv("VITE_SERVER_URL", "https://signal.example.com/");
-    fetchMock.mockResolvedValue(jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv" }));
+    fetchMock.mockResolvedValue(
+      jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv", hostToken: "tok_123" }),
+    );
 
     await createRoom();
     expect(fetchMock.mock.calls[0][0]).toBe("https://signal.example.com/api/rooms");
@@ -99,7 +106,15 @@ describe("createRoom", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(500, { error: "boom" }));
     await expectApiError(createRoom(), "server", 500);
 
-    fetchMock.mockResolvedValueOnce(jsonResponse(201, { roomId: "" }));
+    fetchMock.mockResolvedValueOnce(jsonResponse(201, { roomId: "", hostToken: "tok_123" }));
+    await expectApiError(createRoom(), "server", 201);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv" }));
+    await expectApiError(createRoom(), "server", 201);
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv", hostToken: "" }),
+    );
     await expectApiError(createRoom(), "server", 201);
 
     fetchMock.mockResolvedValueOnce(jsonResponse(201, { nope: true }));
@@ -112,7 +127,14 @@ describe("createRoom", () => {
 
 describe("getRoom", () => {
   it("GETs /api/rooms/:roomId and returns the availability snapshot", async () => {
-    const info = { roomId: "AbCdEfGhIjKlMnOpQrStUv", participantCount: 1, full: false };
+    const info = {
+      roomId: "AbCdEfGhIjKlMnOpQrStUv",
+      participantCount: 1,
+      maxParticipants: null,
+      full: false,
+      locked: false,
+      waitingRoomEnabled: false,
+    };
     fetchMock.mockResolvedValue(jsonResponse(200, info));
 
     await expect(getRoom("AbCdEfGhIjKlMnOpQrStUv")).resolves.toEqual(info);
@@ -123,9 +145,23 @@ describe("getRoom", () => {
 
   it("encodes the room ID in the URL", async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse(200, { roomId: "a/b", participantCount: 0, full: false }),
+      jsonResponse(200, {
+        roomId: "a/b",
+        participantCount: 2,
+        maxParticipants: 4,
+        full: false,
+        locked: true,
+        waitingRoomEnabled: true,
+      }),
     );
-    await getRoom("a/b c?d");
+    await expect(getRoom("a/b c?d")).resolves.toEqual({
+      roomId: "a/b",
+      participantCount: 2,
+      maxParticipants: 4,
+      full: false,
+      locked: true,
+      waitingRoomEnabled: true,
+    });
     expect(fetchMock.mock.calls[0][0]).toBe("/api/rooms/a%2Fb%20c%3Fd");
   });
 
@@ -145,6 +181,24 @@ describe("getRoom", () => {
     await expectApiError(getRoom("room"), "server", 500);
 
     fetchMock.mockResolvedValueOnce(jsonResponse(200, { roomId: "room", full: "no" }));
+    await expectApiError(getRoom("room"), "server", 200);
+
+    // Missing new metadata fields are rejected as malformed.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { roomId: "room", participantCount: 0, full: false }),
+    );
+    await expectApiError(getRoom("room"), "server", 200);
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        roomId: "room",
+        participantCount: 0,
+        maxParticipants: "many",
+        full: false,
+        locked: false,
+        waitingRoomEnabled: false,
+      }),
+    );
     await expectApiError(getRoom("room"), "server", 200);
 
     fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));

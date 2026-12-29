@@ -63,23 +63,37 @@ async function fetchJson(path: string, init?: RequestInit): Promise<JsonResult> 
   return { status: response.status, body };
 }
 
+export interface CreatedRoom {
+  roomId: string;
+  hostToken: string;
+}
+
 export interface RoomInfo {
   roomId: string;
   participantCount: number;
+  /**
+   * Configured admitted-participant cap, or null when the server imposes no
+   * fixed cap (the default).
+   */
+  maxParticipants: number | null;
   full: boolean;
+  locked: boolean;
+  waitingRoomEnabled: boolean;
 }
 
-/** `POST /api/rooms` — create a new empty room and return its identifier. */
-export async function createRoom(): Promise<{ roomId: string }> {
+/** `POST /api/rooms` — create a new empty room and return its ID and host token. */
+export async function createRoom(): Promise<CreatedRoom> {
   const { status, body } = await fetchJson("/api/rooms", { method: "POST" });
 
   if (
     status === 201 &&
     isRecord(body) &&
     typeof body.roomId === "string" &&
-    body.roomId.length > 0
+    body.roomId.length > 0 &&
+    typeof body.hostToken === "string" &&
+    body.hostToken.length > 0
   ) {
-    return { roomId: body.roomId };
+    return { roomId: body.roomId, hostToken: body.hostToken };
   }
   if (status === 429) {
     throw new ApiError("rate-limited", API_ERROR_MESSAGES["rate-limited"], status);
@@ -99,9 +113,19 @@ export async function getRoom(roomId: string): Promise<RoomInfo> {
     isRecord(body) &&
     typeof body.roomId === "string" &&
     typeof body.participantCount === "number" &&
-    typeof body.full === "boolean"
+    (body.maxParticipants === null || typeof body.maxParticipants === "number") &&
+    typeof body.full === "boolean" &&
+    typeof body.locked === "boolean" &&
+    typeof body.waitingRoomEnabled === "boolean"
   ) {
-    return { roomId: body.roomId, participantCount: body.participantCount, full: body.full };
+    return {
+      roomId: body.roomId,
+      participantCount: body.participantCount,
+      maxParticipants: body.maxParticipants,
+      full: body.full,
+      locked: body.locked,
+      waitingRoomEnabled: body.waitingRoomEnabled,
+    };
   }
   if (status === 404) {
     throw new ApiError("room-not-found", API_ERROR_MESSAGES["room-not-found"], status);

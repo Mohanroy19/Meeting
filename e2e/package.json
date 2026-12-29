@@ -2,10 +2,11 @@
   "name": "meeting-e2e",
   "version": "1.0.0",
   "private": true,
-  "description": "Playwright end-to-end tests for the two-person meeting app",
+  "description": "Playwright end-to-end tests for the multi-party meeting app",
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:cap": "playwright test --project=chromium-cap",
     "test:headed": "playwright test --headed",
     "test:ui": "playwright test --ui",
     "report": "playwright show-report"

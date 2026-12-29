@@ -9,6 +9,7 @@ describe("loadConfig", () => {
       roomGraceMs: 600_000,
       maxRooms: 5000,
       roomCreateLimitPerMinute: 60,
+      maxParticipants: null,
       stunUrls: ["stun:stun.l.google.com:19302"],
       turn: null,
       heartbeatIntervalMs: 10_000,
@@ -22,6 +23,7 @@ describe("loadConfig", () => {
       ROOM_GRACE_MS: "120000",
       MAX_ROOMS: "50",
       ROOM_CREATE_LIMIT_PER_MINUTE: "10",
+      MAX_PARTICIPANTS: "8",
       STUN_URLS: "stun:a.example.com:3478, stuns:b.example.com:5349",
       TURN_URLS: "turn:turn.example.com:3478, turns:turn.example.com:5349",
       TURN_USERNAME: "alice",
@@ -34,6 +36,7 @@ describe("loadConfig", () => {
       roomGraceMs: 120000,
       maxRooms: 50,
       roomCreateLimitPerMinute: 10,
+      maxParticipants: 8,
       stunUrls: ["stun:a.example.com:3478", "stuns:b.example.com:5349"],
       turn: {
         urls: ["turn:turn.example.com:3478", "turns:turn.example.com:5349"],
@@ -61,6 +64,34 @@ describe("loadConfig", () => {
 
   it("allows port 0 for ephemeral listeners", () => {
     expect(loadConfig({ PORT: "0" }).port).toBe(0);
+  });
+
+  describe("optional MAX_PARTICIPANTS cap", () => {
+    it.each([
+      ["unset", {}, null],
+      ["empty", { MAX_PARTICIPANTS: "" }, null],
+      ["whitespace only", { MAX_PARTICIPANTS: "   " }, null],
+      ["zero", { MAX_PARTICIPANTS: "0" }, null],
+      ["padded zero", { MAX_PARTICIPANTS: " 0 " }, null],
+      ["minimum cap", { MAX_PARTICIPANTS: "2" }, 2],
+      ["typical cap", { MAX_PARTICIPANTS: "12" }, 12],
+      ["padded cap", { MAX_PARTICIPANTS: " 25 " }, 25],
+      ["maximum cap", { MAX_PARTICIPANTS: "10000" }, 10000],
+    ])("parses %s", (_label, env, expected) => {
+      expect(loadConfig(env).maxParticipants).toBe(expected);
+    });
+
+    it.each([
+      ["one", { MAX_PARTICIPANTS: "1" }, /MAX_PARTICIPANTS must be 0 \(unlimited\) or an integer between 2 and 10000/],
+      ["negative", { MAX_PARTICIPANTS: "-3" }, /MAX_PARTICIPANTS must be an integer/],
+      ["negative zero-like", { MAX_PARTICIPANTS: "-0" }, /MAX_PARTICIPANTS must be an integer/],
+      ["non-numeric", { MAX_PARTICIPANTS: "lots" }, /MAX_PARTICIPANTS must be an integer/],
+      ["float", { MAX_PARTICIPANTS: "2.5" }, /MAX_PARTICIPANTS must be an integer/],
+      ["too large", { MAX_PARTICIPANTS: "10001" }, /MAX_PARTICIPANTS must be 0 \(unlimited\) or an integer between 2 and 10000/],
+    ])("rejects invalid input: %s", (_label, env, pattern) => {
+      expect(() => loadConfig(env)).toThrow(ConfigError);
+      expect(() => loadConfig(env)).toThrow(pattern);
+    });
   });
 
   describe("TURN configuration", () => {

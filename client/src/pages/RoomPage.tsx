@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCallSession, type UseCallSessionOptions } from "../call/useCallSession";
 import { hasLiveTrack } from "../call/media";
+import type { ModerationPrompt } from "../call/callSession";
+import type { SelfInfo } from "../call/protocol";
+import { meetingActionsFromSession, type MeetingActions } from "../components/actions";
 import { CallView } from "../components/CallView";
 import { EndedScreen } from "../components/EndedScreen";
 import { Lobby } from "../components/Lobby";
+import { WaitingApproval } from "../components/WaitingApproval";
 import { WaitingRoom } from "../components/WaitingRoom";
 import { ApiError, apiErrorMessage, getRoom, type RoomInfo } from "../lib/api";
 import { getAppName } from "../lib/config";
 import { EMPTY_DISPLAY_NAME_MESSAGE } from "../lib/displayName";
+import { clearHostToken, loadHostToken } from "../lib/hostToken";
 import { roomShareUrl } from "../lib/roomLink";
 import { useStartNewMeeting } from "../lib/useStartNewMeeting";
 import { Brand } from "./LandingPage";
@@ -16,7 +21,8 @@ import { Brand } from "./LandingPage";
 type EntryPhase =
   | { status: "checking" }
   | { status: "not-found" }
-  | { status: "full" }
+  | { status: "full"; maxParticipants: number | null }
+  | { status: "locked" }
   | { status: "unreachable"; message: string }
   | { status: "available"; room: RoomInfo };
 
@@ -36,8 +42,9 @@ export interface RoomPageProps {
 
 /**
  * Room page: REST check → lobby (name, preview, invite link) → live session
- * (waiting / calling) → ended screen. The non-React `CallSession` owns media,
- * signaling, and the peer connection; this page maps its snapshot to screens.
+ * (waiting-approval / waiting / calling) → ended screen. The non-React
+ * `CallSession` owns media, signaling, and every peer link; this page maps its
+ * snapshot to screens and forwards moderation/chat commands.
  */
 export default function RoomPage({ createSession }: RoomPageProps = {}) {
   const { roomId } = useParams<{ roomId: string }>();
@@ -52,6 +59,10 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
   const session = rawSession !== null && rawSession.roomId === roomId ? rawSession : null;
   const snapshot = session !== null && rawSnapshot !== null ? rawSnapshot : null;
   const rejection = snapshot?.rejection ?? null;
+  const actions = useMemo<MeetingActions | null>(
+    () => (session !== null ? meetingActionsFromSession(session) : null),
+    [session],
+  );
 
   // While a re-check of the same room is pending (or after a session ends and
   // Rejoin bumps the attempt), show the spinner immediately instead of briefly
@@ -76,15 +87,26 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
     getRoom(roomId)
       .then((room) => {
         if (cancelled) return;
-        setEntry({
-          roomId,
-          attempt,
-          phase: room.full ? { status: "full" } : { status: "available", room },
-        });
+        if (room.full) {
+          setEntry({
+            roomId,
+            attempt,
+            phase: { status: "full", maxParticipants: room.maxParticipants },
+          });
+          return;
+        }
+        // The host token bypasses the lock and the waiting room (never the
+        // optional capacity), so a locked room is only an early stop for guests.
+        if (room.locked && loadHostToken(roomId) === null) {
+          setEntry({ roomId, attempt, phase: { status: "locked" } });
+          return;
+        }
+        setEntry({ roomId, attempt, phase: { status: "available", room } });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         if (error instanceof ApiError && (error.code === "room-not-found" || error.status === 404)) {
+          clearHostToken(roomId);
           setEntry({ roomId, attempt, phase: { status: "not-found" } });
           return;
         }
@@ -113,15 +135,22 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
 
   // Turn join rejections into page states: the server's answer is authoritative.
   useEffect(() => {
-    if (rejection === null) return;
+    if (rejection === null || roomId === undefined) return;
     if (rejection.code === "room-full") {
       stop();
-      setEntry({ roomId, attempt, phase: { status: "full" } });
+      setEntry({ roomId, attempt, phase: { status: "full", maxParticipants: null } });
       return;
     }
     if (rejection.code === "room-not-found") {
       stop();
+      clearHostToken(roomId);
       setEntry({ roomId, attempt, phase: { status: "not-found" } });
+      return;
+    }
+    if (rejection.code === "room-locked") {
+      stop();
+      clearHostToken(roomId);
+      setEntry({ roomId, attempt, phase: { status: "locked" } });
       return;
     }
     // invalid-name should be caught by lobby validation; recover to a fresh lobby.
@@ -130,11 +159,20 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
     setAttempt((value) => value + 1);
   }, [rejection, roomId, attempt, stop]);
 
+  // The room was deleted by End Meeting for everyone: its host token is dead.
+  const endedReason = snapshot?.phase === "ended" ? snapshot.endedReason : null;
+  useEffect(() => {
+    if (endedReason === "meeting-ended" && roomId !== undefined) {
+      clearHostToken(roomId);
+    }
+  }, [endedReason, roomId]);
+
   const handleLobbyJoin = useCallback(
     (displayName: string, localStream: MediaStream | null) => {
       if (roomId === undefined || roomId === "") return;
       setLobbyError(null);
-      start({ roomId, displayName, localStream });
+      // Read at join time: the token was stored by "New meeting" before navigating.
+      start({ roomId, displayName, localStream, hostToken: loadHostToken(roomId) });
     },
     [roomId, start],
   );
@@ -147,52 +185,46 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
 
   let content: ReactNode;
 
-  if (session !== null && snapshot !== null) {
+  if (session !== null && snapshot !== null && actions !== null) {
     if (rejection !== null) {
       // One render before the rejection effect swaps in the entry state.
-      if (rejection.code === "room-full") content = <FullScreen />;
+      if (rejection.code === "room-full") content = <FullScreen maxParticipants={null} />;
       else if (rejection.code === "room-not-found") content = <NotFoundScreen />;
+      else if (rejection.code === "room-locked") content = <LockedScreen />;
       else content = <CheckingScreen />;
     } else if (snapshot.phase === "joining") {
       content = <JoiningScreen />;
-    } else if (snapshot.phase === "waiting") {
+    } else if (snapshot.phase === "waiting-approval") {
       content = (
-        <WaitingRoom
-          roomUrl={roomShareUrl(roomId ?? "")}
+        <WaitingApproval
           selfName={snapshot.self?.name ?? ""}
           localStream={snapshot.localStream}
           mediaState={snapshot.mediaState}
-          hasAudio={hasLiveTrack(snapshot.localStream, "audio")}
-          hasVideo={hasLiveTrack(snapshot.localStream, "video")}
-          notice={snapshot.notice}
-          onDismissNotice={() => session.dismissNotice()}
-          onToggleAudio={() => session.toggleAudio()}
-          onToggleVideo={() => session.toggleVideo()}
-          onLeave={() => session.leave()}
+          onLeave={actions.onLeave}
         />
       );
-    } else if (snapshot.phase === "calling" && snapshot.peer !== null) {
+    } else if (snapshot.phase === "waiting" || snapshot.phase === "calling") {
+      const self: SelfInfo = snapshot.self ?? {
+        id: "self",
+        name: "",
+        role: "participant",
+      };
       content = (
-        <CallView
-          selfName={snapshot.self?.name ?? ""}
-          peerName={snapshot.peer.name}
-          status={snapshot.status}
-          localStream={snapshot.localStream}
-          remoteStream={snapshot.remoteStream}
-          localMediaState={snapshot.mediaState}
-          peerMediaState={snapshot.peer.mediaState}
-          hasAudio={hasLiveTrack(snapshot.localStream, "audio")}
-          hasVideo={hasLiveTrack(snapshot.localStream, "video")}
-          onToggleAudio={() => session.toggleAudio()}
-          onToggleVideo={() => session.toggleVideo()}
-          onRetry={() => session.retry()}
-          onLeave={() => session.leave()}
+        <AdmittedView
+          roomId={roomId ?? ""}
+          self={self}
+          snapshot={snapshot}
+          actions={actions}
         />
       );
-    } else if (snapshot.phase === "calling") {
-      content = <JoiningScreen />;
     } else {
-      content = <EndedScreen reason={snapshot.endedReason ?? "left"} onRejoin={handleRejoin} />;
+      content = (
+        <EndedScreen
+          reason={snapshot.endedReason ?? "left"}
+          message={snapshot.endedMessage}
+          onRejoin={handleRejoin}
+        />
+      );
     }
   } else {
     switch (phase.status) {
@@ -203,7 +235,10 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
         content = <NotFoundScreen />;
         break;
       case "full":
-        content = <FullScreen />;
+        content = <FullScreen maxParticipants={phase.maxParticipants} />;
+        break;
+      case "locked":
+        content = <LockedScreen />;
         break;
       case "unreachable":
         content = (
@@ -233,6 +268,56 @@ export default function RoomPage({ createSession }: RoomPageProps = {}) {
       </header>
       <main className="room-page__main">{content}</main>
     </div>
+  );
+}
+
+interface AdmittedViewProps {
+  roomId: string;
+  self: SelfInfo;
+  snapshot: NonNullable<ReturnType<typeof useCallSession>["snapshot"]>;
+  actions: MeetingActions;
+}
+
+/** Admitted solo waiting room or group call, mapped from one session snapshot. */
+function AdmittedView({ roomId, self, snapshot, actions }: AdmittedViewProps) {
+  const prompt: ModerationPrompt | null = snapshot.prompt;
+  const shared = {
+    self,
+    selfMediaState: snapshot.mediaState,
+    selfAudioLocked: snapshot.audioLocked,
+    selfVideoLocked: snapshot.videoLocked,
+    selfChatBlocked: snapshot.chatBlocked,
+    peers: snapshot.peers,
+    settings: snapshot.settings,
+    waiting: snapshot.waiting,
+    chatMessages: snapshot.chatMessages,
+    notice: snapshot.notice,
+    prompt,
+    actions,
+  };
+
+  if (snapshot.peers.length === 0) {
+    return (
+      <WaitingRoom
+        roomUrl={roomShareUrl(roomId)}
+        {...shared}
+        localStream={snapshot.localStream}
+        hasAudio={hasLiveTrack(snapshot.localStream, "audio")}
+        hasVideo={hasLiveTrack(snapshot.localStream, "video")}
+      />
+    );
+  }
+
+  return (
+    <CallView
+      {...shared}
+      status={snapshot.status}
+      localStream={snapshot.localStream}
+      peerStreams={snapshot.peerStreams}
+      peerStatuses={snapshot.peerStatuses}
+      hasAudio={hasLiveTrack(snapshot.localStream, "audio")}
+      hasVideo={hasLiveTrack(snapshot.localStream, "video")}
+    />
   );
 }
 
@@ -289,15 +374,49 @@ function NotFoundScreen() {
   );
 }
 
-function FullScreen() {
+function FullScreen({ maxParticipants }: { maxParticipants: number | null }) {
   const { starting, error, startNewMeeting } = useStartNewMeeting();
   return (
     <section className="stage__panel" aria-labelledby="room-state-title">
-      <p className="eyebrow">Two seats taken</p>
+      <p className="eyebrow">At capacity</p>
       <h1 id="room-state-title">Meeting is full</h1>
       <p className="muted">
-        This meeting already has two participants. Try again once someone leaves, or start a new
-        meeting of your own.
+        {maxParticipants !== null
+          ? `This meeting has reached its limit of ${maxParticipants} participants. Try again once someone leaves, or start a new meeting of your own.`
+          : "This meeting has reached its participant limit. Try again once someone leaves, or start a new meeting of your own."}
+      </p>
+      {error && (
+        <p className="banner banner--error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="stage__actions">
+        <Link to="/" className="btn btn--primary">
+          Home
+        </Link>
+        <button
+          type="button"
+          className="btn btn--secondary"
+          onClick={() => void startNewMeeting()}
+          disabled={starting}
+          aria-busy={starting || undefined}
+        >
+          {starting ? "Creating meeting…" : "New meeting"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function LockedScreen() {
+  const { starting, error, startNewMeeting } = useStartNewMeeting();
+  return (
+    <section className="stage__panel" aria-labelledby="room-state-title">
+      <p className="eyebrow">Locked</p>
+      <h1 id="room-state-title">Meeting is locked</h1>
+      <p className="muted">
+        This meeting is locked, so new guests can&rsquo;t join right now. Ask the host to unlock
+        it, or start a new meeting of your own.
       </p>
       {error && (
         <p className="banner banner--error" role="alert">

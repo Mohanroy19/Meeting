@@ -9,6 +9,7 @@ import {
   startNewMeeting,
   startTwoPartyCall,
   submitLobby,
+  tileFor,
 } from "../helpers";
 
 test.describe("two-party call", () => {
@@ -33,8 +34,8 @@ test.describe("two-party call", () => {
 
     // Each remote tile shows the other participant's name and a decoded,
     // advancing video stream (fake camera device, real WebRTC).
-    await expect(host.getByTestId("tile-remote")).toContainText(GUEST_NAME);
-    await expect(guest.getByTestId("tile-remote")).toContainText(HOST_NAME);
+    await expect(tileFor(host, GUEST_NAME)).toContainText(GUEST_NAME);
+    await expect(tileFor(guest, HOST_NAME)).toContainText(HOST_NAME);
     for (const page of [host, guest]) {
       const video = remoteVideo(page);
       const stats = await video.evaluate((el: HTMLVideoElement) => ({
@@ -62,8 +63,9 @@ test.describe("two-party call", () => {
     // Both tiles remain visible and the connection pill stays healthy.
     for (const page of [host, guest]) {
       await expect(page.getByTestId("tile-local")).toBeVisible();
-      await expect(page.getByTestId("tile-remote")).toBeVisible();
-      await expect(page.getByRole("status")).toHaveText("Connected");
+      await expect(page.locator('.video-tile[data-participant="remote"]')).toHaveCount(1);
     }
+    await expect(host.locator(".status-pill")).toHaveText("Connected");
+    await expect(guest.locator(".status-pill")).toHaveText("Connected");
   });
 });

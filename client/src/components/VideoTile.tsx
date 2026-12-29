@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MediaState } from "../call/protocol";
+import type { MediaState, Role } from "../call/protocol";
 import { CameraOffIcon, MicOffIcon } from "./icons";
 
 export interface VideoTileProps {
@@ -9,15 +9,27 @@ export interface VideoTileProps {
   name: string;
   /** Signaled media state that drives the video/placeholder and muted indicator. */
   mediaState: MediaState;
+  /** Role badge shown next to the name ("Host" / "Co-host"); omitted for participants. */
+  role?: Role;
+  /** Peer id: gives every tile in a group call a unique test id. */
+  peerId?: string;
+  /** Short status note such as "Reconnecting…" for a peer whose link is down. */
+  statusNote?: string | null;
   /** Local preview: muted, mirrored, and tagged "You". */
   isLocal?: boolean;
-  /** Distinguishes the two tiles for styling and tests ("local" | "remote"). */
+  /** Distinguishes local and remote tiles for styling and tests ("local" | "remote"). */
   participant?: "local" | "remote";
 }
 
 function initialOf(name: string): string {
   const first = Array.from(name.trim())[0];
   return first === undefined ? "?" : first.toUpperCase();
+}
+
+function roleLabel(role: Role | undefined): string | null {
+  if (role === "host") return "Host";
+  if (role === "co-host") return "Co-host";
+  return null;
 }
 
 function playVideo(video: HTMLVideoElement): Promise<void> | null {
@@ -45,6 +57,9 @@ export function VideoTile({
   stream,
   name,
   mediaState,
+  role,
+  peerId,
+  statusNote,
   isLocal = false,
   participant,
 }: VideoTileProps) {
@@ -53,6 +68,9 @@ export function VideoTile({
   const showVideo = mediaState.videoEnabled && stream !== null;
   const displayName = name.trim() || (isLocal ? "You" : "Guest");
   const scope = participant ?? (isLocal ? "local" : "remote");
+  const tileTestId = peerId !== undefined ? `tile-${peerId}` : `tile-${scope}`;
+  const videoTestId = peerId !== undefined ? `video-${peerId}` : `${scope}-video`;
+  const badge = roleLabel(role);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -104,7 +122,7 @@ export function VideoTile({
     <div
       className={`video-tile${isLocal ? " video-tile--local" : " video-tile--remote"}`}
       data-participant={scope}
-      data-testid={`tile-${scope}`}
+      data-testid={tileTestId}
       role="group"
       aria-label={`${displayName}'s tile`}
     >
@@ -113,7 +131,7 @@ export function VideoTile({
           <video
             ref={videoRef}
             className={`video-tile__video${isLocal ? " video-tile__video--mirror" : ""}`}
-            data-testid={`${scope}-video`}
+            data-testid={videoTestId}
             autoPlay
             playsInline
             muted={isLocal}
@@ -142,9 +160,16 @@ export function VideoTile({
           </button>
         )}
 
+        {statusNote && (
+          <span className="video-tile__status" data-testid="tile-status">
+            {statusNote}
+          </span>
+        )}
+
         <div className="video-tile__labels">
           <span className="video-tile__name">{displayName}</span>
           {isLocal && <span className="video-tile__tag">You</span>}
+          {badge !== null && <span className="video-tile__tag video-tile__tag--role">{badge}</span>}
           {!mediaState.audioEnabled && (
             <span
               className="video-tile__muted"

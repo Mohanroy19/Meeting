@@ -23,7 +23,15 @@ const ROOM_ID = "AbCdEfGhIjKlMnOpQrStUv";
 const NEW_ROOM_ID = "ZyXwVuTsRqPoNmLkJiHgFe";
 
 function roomInfo(overrides: Partial<RoomInfo> = {}): RoomInfo {
-  return { roomId: ROOM_ID, participantCount: 0, full: false, ...overrides };
+  return {
+    roomId: ROOM_ID,
+    participantCount: 0,
+    maxParticipants: null,
+    full: false,
+    locked: false,
+    waitingRoomEnabled: false,
+    ...overrides,
+  };
 }
 
 function renderRoom(roomId = ROOM_ID) {
@@ -97,20 +105,66 @@ describe("RoomPage entry states", () => {
     expect(await screen.findByTestId("landing-route")).toBeInTheDocument();
   });
 
-  it("shows Meeting is full when the advisory check reports a full room, with a way Home", async () => {
-    getRoomMock.mockResolvedValue(roomInfo({ participantCount: 2, full: true }));
+  it("shows Meeting is full with the configured limit when the advisory check reports a full room, with a way Home", async () => {
+    getRoomMock.mockResolvedValue(
+      roomInfo({ participantCount: 2, maxParticipants: 2, full: true }),
+    );
     const user = userEvent.setup();
     renderRoom();
 
     expect(
       await screen.findByRole("heading", { name: "Meeting is full" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/already has two participants/i)).toBeInTheDocument();
+    expect(screen.getByText(/limit of 2 participants/i)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Ready to join?" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/display name/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "Home" }));
     expect(await screen.findByTestId("landing-route")).toBeInTheDocument();
+  });
+
+  it("shows Meeting is full without a specific limit when the server only reports full", async () => {
+    getRoomMock.mockResolvedValue(roomInfo({ participantCount: 5, full: true }));
+    renderRoom();
+
+    expect(
+      await screen.findByRole("heading", { name: "Meeting is full" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/reached its participant limit/i)).toBeInTheDocument();
+  });
+
+  it("shows Meeting is locked for a locked room when the visitor has no host token", async () => {
+    sessionStorage.clear();
+    getRoomMock.mockResolvedValue(roomInfo({ locked: true }));
+    renderRoom();
+
+    expect(
+      await screen.findByRole("heading", { name: "Meeting is locked" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/locked, so new guests/i)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Ready to join?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("button", { name: "New meeting" })).toBeEnabled();
+  });
+
+  it("lets a visitor with the stored host token reach the lobby of a locked room", async () => {
+    sessionStorage.setItem(`meeting:hostToken:${ROOM_ID}`, "host-secret");
+    getRoomMock.mockResolvedValue(roomInfo({ locked: true }));
+    renderRoom();
+
+    expect(
+      await screen.findByRole("heading", { name: "Ready to join?" }),
+    ).toBeInTheDocument();
+    sessionStorage.clear();
+  });
+
+  it("shows the lobby for a room with the waiting room enabled (the decision happens at join)", async () => {
+    getRoomMock.mockResolvedValue(roomInfo({ waitingRoomEnabled: true }));
+    renderRoom();
+
+    expect(
+      await screen.findByRole("heading", { name: "Ready to join?" }),
+    ).toBeInTheDocument();
   });
 
   it("shows the lobby once the room check reports an available room", async () => {
@@ -121,7 +175,7 @@ describe("RoomPage entry states", () => {
       await screen.findByRole("heading", { name: "Ready to join?" }),
     ).toBeInTheDocument();
     expect(screen.getByText(ROOM_ID)).toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Checking meeting…" })).not.toBeInTheDocument();
     expect(getRoomMock).toHaveBeenCalledTimes(1);
     expect(getRoomMock).toHaveBeenCalledWith(ROOM_ID);
   });
@@ -140,11 +194,11 @@ describe("RoomPage recovery actions", () => {
   it("creates a new room and opens its page from the not-found screen", async () => {
     getRoomMock.mockImplementation(async (roomId: string) => {
       if (roomId === NEW_ROOM_ID) {
-        return { roomId: NEW_ROOM_ID, participantCount: 0, full: false };
+        return roomInfo({ roomId: NEW_ROOM_ID });
       }
       throw roomNotFound();
     });
-    createRoomMock.mockResolvedValue({ roomId: NEW_ROOM_ID });
+    createRoomMock.mockResolvedValue({ roomId: NEW_ROOM_ID, hostToken: "new-host-token" });
     const user = userEvent.setup();
     renderRoom();
 
@@ -155,6 +209,9 @@ describe("RoomPage recovery actions", () => {
     expect(createRoomMock).toHaveBeenCalledTimes(1);
     expect(getRoomMock).toHaveBeenCalledWith(NEW_ROOM_ID);
     expect(screen.getByText(NEW_ROOM_ID)).toBeInTheDocument();
+    // The new host token is stored for this room.
+    expect(sessionStorage.getItem(`meeting:hostToken:${NEW_ROOM_ID}`)).toBe("new-host-token");
+    sessionStorage.clear();
   });
 
   it("shows the failure message and stays on the not-found screen when creating a new room fails", async () => {

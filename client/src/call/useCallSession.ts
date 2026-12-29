@@ -4,6 +4,8 @@ import { CallSession, type CallSessionOptions, type SessionSnapshot } from "./ca
 export interface StartCallOptions {
   roomId: string;
   displayName: string;
+  /** Stored host token for this room, or null/undefined for a guest join. */
+  hostToken?: string | null;
   /** Stream acquired in the lobby (or null for receive-only). Owned by the session afterwards. */
   localStream: MediaStream | null;
 }
@@ -60,6 +62,7 @@ export function useCallSession(options: UseCallSessionOptions = {}): UseCallSess
     const next = createSessionRef.current({
       roomId: startOptions.roomId,
       displayName: startOptions.displayName,
+      hostToken: startOptions.hostToken ?? null,
       localStream: startOptions.localStream,
     });
     activeRef.current = next;

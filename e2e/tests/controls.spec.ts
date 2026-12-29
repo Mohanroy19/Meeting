@@ -4,8 +4,10 @@ import {
   expectConnected,
   expectTwoPartyCall,
   expectVideoPlaying,
+  localTile,
   remoteVideo,
   startTwoPartyCall,
+  tileFor,
 } from "../helpers";
 
 test.describe("call controls", () => {
@@ -16,8 +18,8 @@ test.describe("call controls", () => {
     const { page: guest } = await openParticipant();
     await startTwoPartyCall(host, guest);
 
-    const hostRemote = host.getByTestId("tile-remote");
-    const guestLocal = guest.getByTestId("tile-local");
+    const hostRemote = tileFor(host, GUEST_NAME);
+    const guestLocal = localTile(guest);
 
     // --- Mute -------------------------------------------------------------
     const muteButton = guest.getByRole("button", { name: "Mute microphone" });
@@ -61,7 +63,7 @@ test.describe("call controls", () => {
       `${GUEST_NAME}'s camera is off`,
     );
     await expect(hostRemote.getByTestId("camera-off-placeholder")).toContainText("Camera off");
-    await expect(hostRemote.getByTestId("remote-video")).toHaveCount(0);
+    await expect(hostRemote.locator("video")).toHaveCount(0);
     await expect(guestLocal.getByTestId("camera-off-placeholder")).toBeVisible();
     await expect(guest.getByTestId("local-video")).toHaveCount(0);
     // The host's own camera is unaffected, and both sides stay connected.
@@ -93,7 +95,7 @@ test.describe("call controls", () => {
     const { page: guest } = await openParticipant();
     await startTwoPartyCall(host, guest);
 
-    const guestRemote = guest.getByTestId("tile-remote");
+    const guestRemote = tileFor(guest, HOST_NAME);
 
     await host.getByRole("button", { name: "Mute microphone" }).click();
     await expect(host.getByRole("button", { name: "Unmute microphone" })).toHaveAttribute(
@@ -109,7 +111,7 @@ test.describe("call controls", () => {
 
     await host.getByRole("button", { name: "Turn off camera" }).click();
     await expect(guestRemote.getByTestId("camera-off-placeholder")).toBeVisible();
-    await expect(guestRemote.getByTestId("remote-video")).toHaveCount(0);
+    await expect(guestRemote.locator("video")).toHaveCount(0);
 
     await host.getByRole("button", { name: "Turn on camera" }).click();
     await expect(guestRemote.getByTestId("camera-off-placeholder")).toHaveCount(0);

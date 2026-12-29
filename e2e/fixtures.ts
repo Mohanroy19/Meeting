@@ -9,7 +9,9 @@ export interface Participant {
 export interface Fixtures {
   /**
    * Opens a fresh, isolated browser context (its own storage, permissions, and
-   * fake camera/microphone) with a page ready to use.
+   * fake camera/microphone) with a page ready to use. The context uses the
+   * active project's `baseURL`, so the optional-cap project can point at its
+   * own client/server pair.
    */
   openParticipant: (options?: { viewport?: { width: number; height: number } }) => Promise<Participant>;
 }
@@ -22,15 +24,18 @@ export interface Fixtures {
  * creates additional isolated contexts for multi-party scenarios.
  */
 export const test = base.extend<Fixtures>({
-  context: async ({ context }, use) => {
-    await context.grantPermissions(["camera", "microphone"], { origin: CLIENT_URL });
+  context: async ({ context, baseURL }, use) => {
+    await context.grantPermissions(["camera", "microphone"], {
+      origin: baseURL ?? CLIENT_URL,
+    });
     await use(context);
   },
-  openParticipant: async ({ browser }, use) => {
+  openParticipant: async ({ browser, baseURL }, use) => {
     const contexts: BrowserContext[] = [];
+    const origin = baseURL ?? CLIENT_URL;
     await use(async (options) => {
       const context = await browser.newContext({
-        baseURL: CLIENT_URL,
+        baseURL: origin,
         permissions: ["camera", "microphone"],
         ...(options?.viewport ? { viewport: options.viewport } : {}),
       });

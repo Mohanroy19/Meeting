@@ -6,6 +6,9 @@ import {
 import {
   parseServerMessage,
   type ClientMessage,
+  type PeerInfo,
+  type RoomSettings,
+  type SelfInfo,
   type ServerMessage,
 } from "../src/call/protocol";
 
@@ -75,7 +78,7 @@ function setup(options: { url?: string; withMalformedHandler?: boolean } = {}) {
 
 const JOIN: ClientMessage = { type: "join", roomId: "AbCdEfGhIjKlMnOpQrStUv", name: "Ada" };
 const MEDIA_STATE: ClientMessage = { type: "media-state", audioEnabled: true, videoEnabled: false };
-const OFFER: ClientMessage = { type: "offer", sdp: "v=0 offer" };
+const OFFER: ClientMessage = { type: "offer", to: "p2", sdp: "v=0 offer" };
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -122,13 +125,30 @@ describe("SignalingClient: sending", () => {
     const outbound: ClientMessage[] = [
       JOIN,
       OFFER,
-      { type: "answer", sdp: "v=0 answer" },
+      { type: "answer", to: "p2", sdp: "v=0 answer" },
       {
         type: "ice-candidate",
+        to: "p2",
         candidate: { candidate: "candidate:1", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "abcd" },
       },
       MEDIA_STATE,
-      { type: "restart-request" },
+      { type: "leave" },
+      { type: "restart-request", to: "p2" },
+      { type: "chat", text: "hello" },
+      { type: "participant-mute", participantId: "p2" },
+      { type: "participant-ask-unmute", participantId: "p2" },
+      { type: "participant-camera-off", participantId: "p2" },
+      { type: "participant-ask-camera-on", participantId: "p2" },
+      { type: "mute-all" },
+      { type: "set-cohost", participantId: "p2", enabled: true },
+      { type: "participant-chat-block", participantId: "p2", blocked: true },
+      { type: "kick", participantId: "p2" },
+      { type: "lock", locked: true },
+      { type: "waiting-room", enabled: false },
+      { type: "admit", waitingId: "w1" },
+      { type: "reject", waitingId: "w1" },
+      { type: "chat-enabled", enabled: false },
+      { type: "end-meeting" },
     ];
     for (const message of outbound) expect(client.send(message)).toBe(true);
     expect(socket.sent).toEqual(outbound.map((message) => JSON.stringify(message)));
@@ -143,12 +163,39 @@ describe("SignalingClient: sending", () => {
 });
 
 describe("SignalingClient: receiving", () => {
+  const SELF: SelfInfo = { id: "p1", name: "Ada", role: "host" };
+  const PEER: PeerInfo = {
+    id: "p2",
+    name: "Grace",
+    role: "participant",
+    mediaState: { audioEnabled: false, videoEnabled: true },
+    audioLocked: false,
+    videoLocked: false,
+    chatBlocked: false,
+  };
+  const SETTINGS: RoomSettings = { locked: false, waitingRoomEnabled: false, chatEnabled: true };
+  const SELF_PEER: PeerInfo = {
+    ...SELF,
+    mediaState: { audioEnabled: true, videoEnabled: true },
+    audioLocked: false,
+    videoLocked: false,
+    chatBlocked: false,
+  };
+  const snapshot = (): {
+    self: SelfInfo;
+    participants: PeerInfo[];
+    settings: RoomSettings;
+    waiting: [];
+  } => ({
+    self: SELF,
+    participants: [SELF_PEER, PEER],
+    settings: SETTINGS,
+    waiting: [],
+  });
   const serverMessages: ServerMessage[] = [
-    { type: "joined", roomId: "room-1", self: { id: "p1", name: "Ada" }, peer: null },
-    {
-      type: "peer-joined",
-      peer: { id: "p2", name: "Grace", mediaState: { audioEnabled: true, videoEnabled: true } },
-    },
+    { type: "joined", roomId: "room-1", ...snapshot() },
+    { type: "room-state", ...snapshot() },
+    { type: "waiting", roomId: "room-1", self: { id: "w1", name: "Linus" } },
     { type: "offer", from: "p1", sdp: "v=0 offer" },
     { type: "answer", from: "p2", sdp: "v=0 answer" },
     {
@@ -156,9 +203,14 @@ describe("SignalingClient: receiving", () => {
       from: "p1",
       candidate: { candidate: "candidate:1", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "abcd" },
     },
-    { type: "media-state", from: "p2", audioEnabled: false, videoEnabled: true },
     { type: "restart-request", from: "p2" },
-    { type: "peer-left", peerId: "p2" },
+    {
+      type: "chat",
+      message: { id: "m1", from: "p2", name: "Grace", text: "hi", sentAt: 1700000000000 },
+    },
+    { type: "moderation", action: "mute", byName: "Ada", message: "Ada muted you" },
+    { type: "moderation", action: "ask-camera-on", byName: "Ada" },
+    { type: "removed", reason: "kicked", byId: "p1", byName: "Ada" },
     { type: "error", code: "room-full", message: "Meeting is full" },
   ];
 
@@ -182,6 +234,7 @@ describe("SignalingClient: receiving", () => {
       JSON.stringify({ type: "dance" }),
       JSON.stringify({ type: "offer", from: "p1" }),
       JSON.stringify({ type: "joined", roomId: "r", self: { id: "p1", name: "Ada" } }),
+      JSON.stringify({ type: "peer-left", peerId: "p2" }),
       JSON.stringify({ type: "error", code: "unknown-code", message: "x" }),
       new ArrayBuffer(4),
     ];
@@ -191,7 +244,7 @@ describe("SignalingClient: receiving", () => {
     expect(malformed).toHaveLength(badFrames.length);
 
     // The socket keeps processing valid frames afterwards.
-    const valid: ServerMessage = { type: "peer-left", peerId: "p2" };
+    const valid: ServerMessage = { type: "restart-request", from: "p2" };
     socket.simulateMessage(JSON.stringify(valid));
     expect(messages).toEqual([valid]);
   });
@@ -289,15 +342,13 @@ describe("parseServerMessage", () => {
     ["non-object", "hello"],
     ["array", []],
     ["unknown type", { type: "hello" }],
-    ["joined with bad peer", { type: "joined", roomId: "r", self: { id: "p", name: "A" }, peer: { id: "q" } }],
-    ["peer-joined without media state", { type: "peer-joined", peer: { id: "q", name: "B" } }],
+    ["obsolete peer-joined", { type: "peer-joined", peer: { id: "q", name: "B" } }],
     ["peer-left with numeric id", { type: "peer-left", peerId: 7 }],
     ["offer from non-string", { type: "offer", from: 1, sdp: "v=0" }],
     ["candidate with fractional index", { type: "ice-candidate", from: "p", candidate: { candidate: "c", sdpMid: "0", sdpMLineIndex: 0.5 } }],
     ["candidate with negative index", { type: "ice-candidate", from: "p", candidate: { candidate: "c", sdpMid: "0", sdpMLineIndex: -1 } }],
     ["candidate with missing sdpMid", { type: "ice-candidate", from: "p", candidate: { candidate: "c", sdpMLineIndex: 0 } }],
     ["candidate with numeric usernameFragment", { type: "ice-candidate", from: "p", candidate: { candidate: "c", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: 5 } }],
-    ["media-state with string flags", { type: "media-state", from: "p", audioEnabled: "yes", videoEnabled: true }],
     ["restart-request without from", { type: "restart-request" }],
     ["error with non-string message", { type: "error", code: "room-full", message: 1 }],
   ])("rejects %s", (_label, value) => {

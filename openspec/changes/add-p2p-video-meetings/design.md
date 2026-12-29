@@ -2,44 +2,46 @@
 
 ## Context
 
-See `proposal.md` for motivation and `specs/` for the behavioral contract. The repository is greenfield: only `openspec/` exists under `Meeting app/`. The design must produce a publicly deployable website where two people have a live browser call with no accounts, no database, and no paid media service required.
+See `proposal.md` for motivation and `specs/` for the behavioral contract. The repository started greenfield with only `openspec/`; it now contains the initial two-person implementation (`client/`, `server/`, `e2e/`). This revision expands the meeting into a moderated full-mesh call with no fixed participant cap by default, host/co-host controls, a waiting room, in-call chat, and room lock/end controls.
 
 Constraints that shape the approach:
 
-- Exactly two participants per room (product decision).
+- Full-mesh WebRTC (no SFU, no paid media service): every admitted participant connects directly to every other admitted participant. The server imposes **no fixed participant cap by default**. An operator may set `MAX_PARTICIPANTS` to enforce a ceiling; unset or `0` means unlimited. Because mesh connections and per-client uploads grow with the number of participants, "unlimited" means no application-level seat limit, not a scalability guarantee; SFU-backed large-scale media routing is out of scope.
 - Camera/microphone access requires a secure context: HTTPS in production, `localhost` in development.
 - Guest join assumes no installed software and no sign-in.
-- Free-tier hosting should be sufficient: a static frontend and one small long-lived Node process.
+- Free-tier hosting should be sufficient: a static frontend and one small long-lived Node process. Rooms and moderation state are in memory.
+- Moderation is only meaningful with server-side authority: the server enforces roles and permissions; the client only mirrors the permission matrix for UX.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
 - A dead-simple operational model: two deployable folders, `client/` and `server/`, no database, no media server, no vendor SDK required.
-- A reliable 1:1 media session over WebRTC with deterministic negotiation (no glare), graceful device fallback, and visible connection recovery.
-- Signaling hardening proportionate to a public unauthenticated endpoint: origin allowlist, strict message validation, size limits, bounded rooms, and rate limiting.
-- Everything testable locally, including an automated two-browser call test using fake media devices.
+- A reliable multi-participant media session over WebRTC with deterministic per-pair negotiation, graceful device fallback, and visible per-peer connection recovery.
+- Server-enforced host/co-host controls covering microphones, cameras, chat, waiting room, lock, removal, and ending the meeting for everyone.
+- Signaling hardening proportionate to a public unauthenticated endpoint: origin allowlist, strict message validation, size limits, bounded rooms, rate limiting, and host-token authority.
+- Everything testable locally, including automated multi-browser calls using fake media devices.
 
 **Non-Goals:**
 
-- Scaling beyond one signaling process or beyond two participants per room.
-- Persistence of rooms, messages, or recordings across server restarts.
-- Account security, room passwords, waiting-room approval, or host controls.
-- TURN credential provisioning (we only consume credentials from environment variables).
+- Scaling beyond one signaling process, or guaranteeing usable full-mesh calls at arbitrary scale (SFU media routing would be required and is out of scope).
+- Persistence of rooms, chat history, moderation bans, or recordings across server restarts.
+- Account security, verified identity, passwords, or provider-provisioned TURN credentials.
 - Native apps.
 
 ## Decisions
 
-### D1. Repository layout: two independent packages plus an E2E package
+### D1. Repository layout: independent packages plus an E2E package
 
 ```
 Meeting app/
   client/          React + TypeScript + Vite SPA (static build)
     src/
       pages/       LandingPage.tsx, RoomPage.tsx
-      components/  Lobby, WaitingRoom, CallView, VideoTile, ControlBar, ...
-      call/        CallSession.ts, media.ts, signaling.ts, protocol.ts, callState.ts
-      lib/         api.ts, roomLink.ts, config.ts
+      components/  Lobby, WaitingApproval, WaitingRoom, CallView, VideoTile, ControlBar,
+                   ParticipantList, MeetingSettings, WaitingList, ChatPanel, ...
+      call/        callSession.ts, media.ts, signaling.ts, protocol.ts, callState.ts, peerLink.ts, useCallSession.ts
+      lib/         api.ts, roomLink.ts, config.ts, displayName.ts, hostToken.ts
       styles.css
     test/          Vitest + Testing Library specs
   server/          Node + TypeScript HTTP + WebSocket service
@@ -47,9 +49,9 @@ Meeting app/
       index.ts     bootstrap (reads config, starts HTTP+WS server)
       server.ts    createServer(config) → http.Server + room registry (testable factory)
       http.ts      REST routes + CORS
-      ws.ts        upgrade handling, connection lifecycle, message routing
+      ws.ts        upgrade handling, connection lifecycle, admission, waiting, routing, moderation
       rooms.ts     in-memory RoomRegistry
-      protocol.ts  zod schemas + message/error types
+      protocol.ts  zod schemas + message/error/role types
       config.ts    env parsing with defaults
     test/          Vitest unit + WebSocket integration specs
   e2e/             Playwright specs (spawns client + server with fake media)
@@ -57,43 +59,77 @@ Meeting app/
   README.md
 ```
 
-- **Why separate packages, not npm workspaces:** Vercel/Netlify/Cloudflare Pages can deploy `client/` and Render/Railway/Fly can deploy `server/` with their own lockfiles and no monorepo configuration. The root `package.json` only delegates scripts (`npm --prefix client ...`) for developer convenience.
+- **Why separate packages, not npm workspaces:** Vercel/Netlify/Cloudflare Pages deploy `client/` and Render/Railway/Fly deploy `server/` with their own lockfiles and no monorepo configuration. The root `package.json` only delegates scripts.
 - **Alternative considered:** a single full-stack Next.js app. Rejected because it adds SSR that this app never uses, and long-lived WebSocket servers deploy more awkwardly on serverless-first platforms.
 
 ### D2. Stack versions and dependencies
 
 - **Client:** React 19, TypeScript (strict), Vite, `react-router-dom`, plain CSS with custom properties. No UI kit, no state library. Tests: Vitest, `@testing-library/react`, `jsdom`.
-- **Server:** Node 20+ (target Node 22), TypeScript ESM, `ws` for WebSockets, `zod` for message validation. Built-in `node:http` routing for five endpoints; no Express. Dev: `tsx watch`; prod: `tsc` → `node dist/index.js`. Tests: Vitest.
+- **Server:** Node 20+ (target Node 22+), TypeScript ESM, `ws` for WebSockets, `zod` for message validation. Built-in `node:http` routing; no Express. Dev: `tsx watch`; prod: `tsc` → `node dist/index.js`. Tests: Vitest.
 - **E2E:** `@playwright/test` + Chromium with `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`.
 
 ### D3. Room model and lifecycle (server, in memory)
 
 ```ts
+type Role = "host" | "co-host" | "participant";
 type MediaState = { audioEnabled: boolean; videoEnabled: boolean };
 
 interface Participant {
-  id: string;            // 128-bit random, base64url
-  name: string;          // trimmed, 1..40 chars
+  id: string;                 // 128-bit random, base64url
+  name: string;               // trimmed, 1..40 chars
   ws: WebSocket;
-  mediaState: MediaState; // starts as the state captured on join
-  alive: boolean;        // heartbeat tracking
+  role: Role;
+  mediaState: MediaState;     // authoritative snapped state
+  audioLocked: boolean;       // forced mute active until ask-unmute
+  videoLocked: boolean;       // forced camera-off active until ask-camera-on
+  chatBlocked: boolean;
+  alive: boolean;
+}
+
+interface Waiter {
+  id: string;                 // waiting-list entry id
+  name: string;
+  ws: WebSocket;
+  alive: boolean;
+}
+
+interface ChatMessage {
+  id: string;
+  from: string;               // participant id
+  name: string;
+  text: string;
+  sentAt: number;
 }
 
 interface Room {
-  id: string;                        // randomBytes(16).toString('base64url') → 22 chars, 128 bits
-  participants: Map<string, Participant>; // size 0..2
-  expiresAt: number | null;          // null while occupied
-  expiryTimer: NodeJS.Timeout | null;
+  id: string;                 // randomBytes(16).toString("base64url") → 22 chars, 128 bits
+  hostToken: string;          // secret returned only to the creator; establishes host role
+  participants: Map<string, Participant>; // insertion order = admission order; no fixed cap by default
+  waiting: Map<string, Waiter>;           // insertion order = arrival order; no fixed cap
+  waitingRoomEnabled: boolean;            // default false
+  locked: boolean;                        // default false
+  chatEnabled: boolean;                   // default true
+  createdAt: number;
+  expiresAt: number | null;
+  expiryTimer: ReturnType<typeof setTimeout> | null;
+  expiryGeneration: number;
 }
 ```
 
-- **Creation:** `POST /api/rooms` generates the ID, stores an empty room, schedules expiry at `now + ROOM_GRACE_MS` (default 10 minutes), returns `201 { roomId }`.
-- **Admission:** first participant admitted → clear expiry timer, `expiresAt = null`, reply `joined` with `peer: null`. Second admitted → reply `joined` with the existing participant as `peer`, and send `peer-joined` to the existing participant.
-- **Departure:** removing a participant either leaves one participant (room stays alive indefinitely, slot free for a newcomer) or leaves zero (schedule expiry at `now + ROOM_GRACE_MS`).
-- **Expiry:** timer fires → if still empty and still the same timer generation, delete the room. Timer is cleared on admission. A monotonic generation/`expiresAt` check prevents stale timers from deleting a re-occupied room.
-- **Restart:** all rooms are lost. This is accepted for an ephemeral, account-free product; the client shows "Meeting not found"/rejoin flow. Documented limitation.
-- **Safeguards:** `MAX_ROOMS` (default 5000) → `503` when full; per-IP creation rate limit (default 60/min, in-memory fixed window) → `429`. Both are trivial because there is one process.
-- **Alternatives considered:** a database (unnecessary state for anonymous ephemeral rooms); storing rooms on the client (signaling still requires server-side capacity enforcement, so server memory is the simplest authority).
+- **Creation:** `POST /api/rooms` generates the room ID and `hostToken` (128-bit random, base64url), stores an empty room with defaults (`waitingRoomEnabled: false`, `locked: false`, `chatEnabled: true`), schedules expiry at `now + ROOM_GRACE_MS`, and returns `201 { roomId, hostToken }`. Only the creator receives the token; `GET /api/rooms/:roomId` never exposes it.
+- **Capacity:** no fixed cap by default. The optional `MAX_PARTICIPANTS` env var, when set to an integer ≥ 2, caps admitted participants and rejects joins beyond it with `room-full`; unset or `0` means unlimited. The waiting list has no fixed cap. `MAX_CHAT_LENGTH = 2000` characters after trimming.
+- **Host authority:** the host is the admitted participant whose join supplied the room's `hostToken`. The server maintains exactly one host whenever a room has at least one admitted participant: if a host-token holder joins while another host is present (for example the original creator returning after a transfer), the newcomer becomes host and the previous host is demoted to co-host; if a participant is admitted into a room with no host, the earliest-admitted participant is promoted to host. Client-supplied role fields are ignored; there are none in the join schema. The original `hostToken` remains valid so the creator can reclaim host on a later join.
+- **Admission order for `join`:**
+  1. Room must exist (`room-not-found`) and name must be 1..40 trimmed characters (`invalid-name`).
+  2. If the optional capacity is configured and the room already has that many admitted participants, reject with `room-full` (applies to every join, including host-token holders).
+  3. A valid `hostToken` bypasses lock and waiting room. Otherwise a locked room rejects with `room-locked`.
+  4. If `waitingRoomEnabled` and no valid `hostToken`, add a `Waiter`, reply `waiting`, and notify moderators via updated room state. Waiters are not connected to media peers and do not count toward capacity until admitted.
+  5. Otherwise admit immediately: role `host` for a valid token (demoting any previous host to `co-host`), else `participant` (with the earliest-admitted participant promoted to host if the room had no host). First admission cancels expiry.
+- **Departure:** removing a participant either leaves admitted others (room stays alive indefinitely) or leaves zero admitted participants (schedule expiry at `now + ROOM_GRACE_MS`; waiting visitors, who do not keep the room alive, may remain during the grace period). If the departing participant was host and admitted others remain, promote the earliest-admitted co-host, else the earliest-admitted participant, to host; broadcast the new room state.
+- **End meeting for everyone:** host-only; delete the room immediately (clear expiry timer), notify every admitted participant and waiter, and close their signaling sockets. The room no longer exists, so later joins receive `room-not-found`.
+- **Expiry:** generation-guarded timer; deleting only if room is still empty of admitted participants and same generation. When an expired room still has waiters, send each waiter `error` code `room-not-found` and close with `4001` as the room is removed. Disposed on shutdown/tests.
+- **Safeguards:** `MAX_ROOMS` (default 5000) → `503`; per-IP creation rate limit (default 60/min) → `429`. Capacity rejection (`room-full`) occurs only when the optional operator cap is configured and reached.
+- **Alternatives considered:** database-backed rooms (unnecessary state for anonymous ephemeral rooms); trusting a client-claimed `isHost` flag (insecure — any guest could take over); rotating `hostToken` on host departure (would lock out the creator after a refresh; reclaiming host is friendlier and still keeps one host).
 
 ### D4. REST API and client configuration
 
@@ -102,56 +138,96 @@ All responses JSON. CORS headers are emitted only for origins in `ALLOWED_ORIGIN
 | Method | Path | Response |
 |---|---|---|
 | `GET` | `/health` | `200 { status: "ok" }` |
-| `POST` | `/api/rooms` | `201 { roomId }`, `429 { error: "rate-limited" }`, `503 { error: "capacity" }` |
-| `GET` | `/api/rooms/:roomId` | `200 { roomId, participantCount, full }`, `404 { error: "room-not-found" }` |
+| `POST` | `/api/rooms` | `201 { roomId, hostToken }`, `429 { error: "rate-limited" }`, `503 { error: "capacity" }` |
+| `GET` | `/api/rooms/:roomId` | `200 { roomId, participantCount, maxParticipants, full, locked, waitingRoomEnabled }` (`maxParticipants` is `null` and `full` is `false` when no cap is configured), `404 { error: "room-not-found" }` |
 | `GET` | `/api/ice-servers` | `200 { iceServers: RTCIceServer[] }` |
 
-- `GET /api/rooms/:roomId` powers the "Meeting not found" state on page load and lets the lobby show "full" early; the WebSocket admission remains authoritative (a room can fill between check and join).
-- `/api/ice-servers` returns `[{ urls: STUN_URLS }]` plus, when `TURN_URL` is set, `{ urls: TURN_URLS, username: TURN_USERNAME, credential: TURN_CREDENTIAL }`. TURN secrets stay in server env and rotate without rebuilding the client. `Cache-Control: no-store`.
-- **Client server-URL resolution:** `VITE_SERVER_URL` (optional). Empty → same origin (dev: Vite proxies `/api` and `/ws` to `http://localhost:3001` with `strictPort: true` on port 5173). Set in production → REST calls go to that origin; WebSocket URL is derived (`http→ws`, `https→wss`, path `/ws`).
-- **Alternative considered:** embedding ICE config at client build time via `VITE_*` vars. Rejected because TURN credentials would be baked into the static bundle and require a rebuild to rotate.
+- `GET /api/rooms/:roomId` powers the "Meeting not found" state on page load and lets the lobby show "full" early; WebSocket admission remains authoritative. `locked` is informational (the host can still join a locked room with a token), so the page does not block on it; a non-host rejection produces the locked screen.
+- `/api/ice-servers` returns STUN plus TURN only when configured; `Cache-Control: no-store`.
+- **Host token storage (client):** `useStartNewMeeting` saves `hostToken` in `sessionStorage` under `meeting:hostToken:<roomId>` before navigating, so a refresh in the same tab keeps host authority; a shared link opened elsewhere has no token and joins as a guest. Helpers live in `client/src/lib/hostToken.ts`. The token is cleared on meeting end/not-found.
+- **Client server-URL resolution:** `VITE_SERVER_URL` (optional). Empty → same origin (dev: Vite proxies `/api` and `/ws` to `http://localhost:3001` with `strictPort: true` on port 5173). Set in production → REST calls go to that origin; WebSocket URL derived (`http→ws`, `https→wss`, path `/ws`).
+- **Static hosting:** checked-in `client/vercel.json` and root `vercel.json` keep SPA routes working on Vercel; static hosts must set `VITE_SERVER_URL` to the separately deployed signaling server.
 
 ### D5. Signaling WebSocket protocol
 
-Endpoint: `/ws` on the same HTTP server. One JSON object per WebSocket text frame. Every field is validated with zod; unknown keys are stripped. Payloads are small; SDP is the largest field.
+Endpoint: `/ws` on the same HTTP server. One JSON object per WebSocket text frame, validated with zod; unknown keys are stripped. Application frame limit is 64 KiB; `ws` `maxPayload` is 256 KiB.
 
 **Client → server**
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `join` | `roomId`, `name` | Must be the first valid message |
-| `leave` | — | Graceful departure |
-| `offer` | `sdp` (string) | Relayed to the peer |
-| `answer` | `sdp` (string) | Relayed to the peer |
-| `ice-candidate` | `candidate: { candidate, sdpMid, sdpMLineIndex, usernameFragment? }` | Relayed to the peer |
-| `media-state` | `audioEnabled`, `videoEnabled` | Stored on participant, then relayed |
-| `restart-request` | — | Answerer asks initiator to restart ICE; relayed |
+| `join` | `roomId`, `name`, optional `hostToken` | Must be the first valid message |
+| `leave` | — | Graceful departure (admitted or waiting) |
+| `offer` / `answer` | `to`, `sdp` | Targeted to another admitted participant |
+| `ice-candidate` | `to`, `candidate: { candidate, sdpMid, sdpMLineIndex, usernameFragment? }` | Targeted; silently dropped if target is absent |
+| `restart-request` | `to` | Targeted |
+| `media-state` | `audioEnabled`, `videoEnabled` | Stored; locked device flags are enforced by the server; room state broadcast |
+| `chat` | `text` | 1..2000 chars after trimming; requires chat enabled and sender not blocked |
+| `participant-mute` | `participantId` | Moderator command: force audio off + lock |
+| `participant-ask-unmute` | `participantId` | Moderator command: clear audio lock + prompt target |
+| `participant-camera-off` | `participantId` | Moderator command: force video off + lock |
+| `participant-ask-camera-on` | `participantId` | Moderator command: clear video lock + prompt target |
+| `mute-all` | — | Host only: mute + lock every other admitted participant, including co-hosts; host unaffected |
+| `set-cohost` | `participantId`, `enabled` | Host only: grant/revoke co-host for any admitted non-self target |
+| `participant-chat-block` | `participantId`, `blocked` | Moderator command: block/unblock target chat |
+| `kick` | `participantId` | Moderator command: remove target from meeting |
+| `lock` | `locked` | Host/co-host: lock/unlock meeting |
+| `waiting-room` | `enabled` | Host/co-host: enable/disable waiting room; disabling auto-admits all waiting visitors in arrival order regardless of lock (remaining overflow only if the optional cap fills receives `room-full` and close `4002`) |
+| `admit` | `waitingId` | Host/co-host: admit a waiting visitor (error `room-full` if the optional cap is full) |
+| `reject` | `waitingId` | Host/co-host: reject a waiting visitor |
+| `chat-enabled` | `enabled` | Host/co-host: disable/enable chat for everyone |
+| `end-meeting` | — | Host only: end meeting for everyone |
 
 **Server → client**
 
 | `type` | Fields |
 |---|---|
-| `joined` | `roomId`, `self: { id, name }`, `peer: PeerInfo \| null` |
-| `peer-joined` | `peer: PeerInfo` |
-| `peer-left` | `peerId` |
+| `joined` | `roomId`, `self: SelfInfo`, `participants: PeerInfo[]` (all admitted, including self), `settings: RoomSettings`, `waiting: WaitingInfo[]` (only populated for hosts/co-hosts) |
+| `room-state` | `self: SelfInfo`, `participants: PeerInfo[]`, `settings: RoomSettings`, `waiting: WaitingInfo[]` (only populated for hosts/co-hosts) |
+| `waiting` | `roomId`, `self: WaitingInfo` |
 | `offer` / `answer` | `from`, `sdp` |
 | `ice-candidate` | `from`, `candidate` |
-| `media-state` | `from`, `audioEnabled`, `videoEnabled` |
 | `restart-request` | `from` |
+| `chat` | `message: ChatMessage` |
+| `moderation` | `action: "mute" \| "ask-unmute" \| "camera-off" \| "ask-camera-on" \| "chat-blocked" \| "chat-unblocked"`, `byName`, optional `message` |
+| `removed` | `reason: "kicked" \| "meeting-ended" \| "waiting-rejected"`, `byId`, `byName` |
 | `error` | `code`, `message` |
 
-`PeerInfo = { id, name, mediaState }`.
+```ts
+type SelfInfo = { id: string; name: string; role: Role };
+type PeerInfo = SelfInfo & {
+  mediaState: MediaState;
+  audioLocked: boolean;
+  videoLocked: boolean;
+  chatBlocked: boolean;
+};
+type RoomSettings = { locked: boolean; waitingRoomEnabled: boolean; chatEnabled: boolean };
+type WaitingInfo = { id: string; name: string };
+type ChatMessage = { id: string; from: string; name: string; text: string; sentAt: number };
+```
 
 **Rules**
 
-- Join failures: send `error` (`room-not-found` | `room-full` | `invalid-name`) then close with app close code `4001` / `4002` / `4003`.
-- Offer/answer with no peer → `error` code `no-peer`, nothing relayed. `ice-candidate` with no peer → dropped silently. Other message types before a successful join → `error` code `not-joined` (message dropped).
-- After an explicit `leave`: remove participant, notify peer, close the socket with `1000`.
-- **Unexpected close/error:** the `close` handler is the single cleanup path (idempotent), so explicit leave and abrupt drops converge. Heartbeat: server pings every 10 s; any socket that has not ponged since the previous ping is terminated → dead connections detected in ≤ 20 s (satisfies the 30 s requirement).
-- **Message size:** application check rejects frames > 64 KiB with `error` code `message-too-large`; `ws` `maxPayload` is set to 256 KiB as a hard backstop (frames beyond that close with 1009).
-- **Malformed / unrecognized message:** `error` code `invalid-message`; if the connection was never admitted, close with `4000`. Repeated invalid messages from an admitted participant are answered with errors but do not affect the peer.
-- **Origin enforcement:** HTTP `upgrade` handled manually with `noServer: true`; path must be `/ws` and `Origin` header must be in `ALLOWED_ORIGINS`, otherwise respond `403` before upgrading. Non-browser clients (tests) must send an allowed `Origin` header.
-- **Alternatives considered:** Socket.IO (adds a protocol layer and reconnection semantics we do not need — rejoining is an explicit user action); server-assigned initiator roles (unnecessary, see D7).
+- **State broadcasts:** any change to admitted participants, roles, media state, locks, chat-block flags, room settings, or the waiting list triggers a fresh `room-state` snapshot to every admitted participant (waiting list filtered to moderators). The sender also receives the updated state, so clients treat `room-state` as authoritative. Newly admitted participants receive `joined` with the same shape; existing participants get `room-state`.
+- **Join failures:** send `error` with `room-not-found` / `room-full` / `invalid-name` / `room-locked`, then close with app close code `4001` / `4002` / `4003` / `4004`.
+- **Waiters:** after `waiting`, a connection may only send `leave`; any other valid message gets `not-joined`. Waiters are pinged/heartbeat-tracked; an abrupt close removes them from the waiting list and refreshes moderator state. Admission sends `joined` on the same socket and notifies existing participants through `room-state`. Rejection sends `removed { reason: "waiting-rejected" }` then closes with `4005`.
+- **Signaling relay:** `offer`, `answer`, `ice-candidate`, and `restart-request` require an admitted sender and target `to` that is another admitted participant in the same room. Session description/restart to an unknown target → `error` code `participant-not-found`; ICE candidate to an unknown target is dropped silently. Relayed messages carry `from` (never cross rooms).
+- **Media state and locks:** when `audioLocked` is true, a `media-state` requesting `audioEnabled: true` does not re-enable audio (server keeps it `false`); same for `videoLocked` and video. Moderator force-mute/camera-off set the lock and authoritative `mediaState` false, broadcast `room-state`, and send a targeted `moderation` event so the target disables its track. `ask-unmute` / `ask-camera-on` clear the lock, broadcast `room-state`, and send a targeted `moderation` prompt; they never enable the device on the target's behalf.
+- **Chat:** broadcast to every admitted participant including the sender; blocked participants remain able to read messages but cannot send. Rejected with `error` code `chat-disabled` (global setting off) or `chat-blocked` (sender blocked); empty/over-long text is `invalid-message`. Chat is not stored for later joiners.
+- **Permission checks (server-side):** every moderation command is validated against the actor's server-side role and target before any state change:
+  - Host may moderate any admitted participant except themselves (including co-hosts). Host alone may `set-cohost`, `mute-all`, and `end-meeting`.
+  - Co-host may moderate only admitted `participant`-role targets (never host, co-host, or self). Co-host may use `lock`, `waiting-room`, `admit`, `reject`, and `chat-enabled`, but not host-only commands.
+  - Participant-role actors cannot send moderation/settings commands.
+  - Violations → `permission-denied`; missing/self/unknown target → `participant-not-found` (co-host targeting host/co-host → `permission-denied`); missing waiter → `waiting-not-found`; admitting when the optional cap is full → `room-full`. Rejected commands leave room state unchanged.
+- **Removal:** `kick` removes the target, sends them `removed { reason: "kicked", byId, byName }`, closes their socket with `4006`, and broadcasts updated room state to everyone else. Kicked users are not permanently banned; unless the room is locked they could rejoin through a new join. Hosts cannot be kicked.
+- **End meeting:** `end-meeting` deletes the room; every admitted participant and waiter receives `removed { reason: "meeting-ended", byId, byName }` and is closed with `4007`. The host's own copy has `byId === self.id`, which the client uses to show "You ended the meeting for everyone".
+- **Host transition:** when the host leaves or disconnects while admitted others remain, the server promotes the earliest co-host or else earliest participant to host and broadcasts `room-state`; if the room empties, normal grace expiry applies. A later join into a room with no host promotes the earliest-admitted participant (the newcomer if alone) to host; a host-token holder reclaims host from any current host, who becomes co-host.
+- **Explicit leave:** remove participant or waiter; close with `1000`.
+- **Close/cleanup:** single idempotent cleanup path for close, error, heartbeat timeout, and shutdown; removing an admitted participant triggers host transfer and `room-state`; removing a waiter refreshes moderator state. Heartbeat: ping every 10 s, terminate if no pong by next cycle (detect ≤ 20 s).
+- **Malformed/oversized:** frames > 64 KiB → `message-too-large`; malformed/binary/invalid JSON/schema failure → `invalid-message`; before admission close with `4000`. Oversized hard-limit frames close with `1009`.
+- **Origin enforcement:** manual HTTP upgrade; path `/ws`; `Origin` must be in `ALLOWED_ORIGINS`, otherwise `403` before upgrade; non-`/ws` path → `404`.
+- **Close codes:** `4000` invalid first message, `4001` room not found, `4002` room full, `4003` invalid name, `4004` room locked, `4005` waiting rejected, `4006` removed/kicked, `4007` meeting ended; `1000` explicit leave; `1009` oversized frame.
+- **Error codes:** `room-not-found`, `room-full`, `room-locked`, `invalid-name`, `not-joined`, `participant-not-found`, `waiting-not-found`, `permission-denied`, `chat-disabled`, `chat-blocked`, `invalid-message`, `message-too-large`.
 
 ### D6. Server configuration
 
@@ -162,137 +238,146 @@ Endpoint: `/ws` on the same HTTP server. One JSON object per WebSocket text fram
 | `ROOM_GRACE_MS` | `600000` | Empty-room grace period (lowered in tests) |
 | `MAX_ROOMS` | `5000` | Hard room cap |
 | `ROOM_CREATE_LIMIT_PER_MINUTE` | `60` | Per-IP room creation limit |
+| `MAX_PARTICIPANTS` | unset (unlimited) | Optional admitted-participant cap per room (integer ≥ 2); unset or `0` = no fixed cap |
 | `STUN_URLS` | `stun:stun.l.google.com:19302` | Comma-separated STUN URLs |
 | `TURN_URLS` | unset | Comma-separated TURN URLs (enables TURN when set with credentials) |
 | `TURN_USERNAME`, `TURN_CREDENTIAL` | unset | TURN credentials |
 
-`server/.env.example` documents all of them; config is parsed and validated once at startup. `ROOM_GRACE_MS` is configurable so integration tests can exercise expiry in milliseconds instead of ten minutes.
+`server/.env.example` documents all of them; config is parsed and validated once at startup. Integration/E2E tests set a low `MAX_PARTICIPANTS` only when exercising the optional capacity path. The default is unlimited; full mesh is not suitable for arbitrarily large calls, which is documented as a known limitation.
 
-### D7. Client architecture: `CallSession` with fixed initiator role
+### D7. Client architecture: `CallSession` with per-peer mesh links
 
-A single non-React `CallSession` class owns all WebRTC/WebSocket/media resources; React talks to it through a thin `useCallSession` hook that subscribes to state snapshots. This keeps timers, tracks, and sockets out of component re-renders and makes the logic unit-testable.
+A single non-React `CallSession` class owns the WebSocket, local media, and a map of `PeerLink`s (one per remote participant). React talks to it through `useCallSession` (`useSyncExternalStore` on an immutable snapshot).
 
 ```
 RoomPage
-  ├─ status: checking | not-found | full | lobby | ended
-  └─ session (after lobby): waiting | calling(connecting|connected|interrupted|lost)
+  ├─ entry: checking | not-found | full | locked | unreachable | lobby
+  └─ session: joining | waiting-approval | waiting | calling | ended
        ├─ SignalingClient  (WebSocket, typed send/receive, close events)
-       ├─ LocalMedia       (stream, mode, notices, audioEnabled, videoEnabled)
-       └─ PeerLink         (RTCPeerConnection per peer, remote MediaStream, recovery timers)
+       ├─ LocalMedia       (stream, mode, notices, mediaState)
+       └─ Map<peerId, PeerLink> (RTCPeerConnection + remote MediaStream + recovery per peer)
 ```
 
-**Roles (glare-free negotiation):** the participant already in the room when the other arrives is the **initiator**; the newcomer is the **answerer**. Concretely:
+**Initiator rule (glare-free):** for every pair of participants, the participant with the lexicographically smaller participant ID is the **initiator**; the other is the **answerer**. Both sides compute this from the participant list, so no offer collision is possible regardless of join order. The initiator creates offers (including ICE-restart offers); the answerer waits for offers and can send `restart-request`. When a peer leaves, both sides destroy that PeerLink; when a new peer joins, both sides create a fresh link for the pair.
 
-- Newcomer receives `joined` → creates `PeerLink` only when it has a peer, as answerer; waits for the offer.
-- Existing participant receives `peer-joined` → creates a fresh `PeerLink` as initiator, creates the offer, sends it.
-- When a peer leaves, both sides destroy their `PeerLink`; the remaining participant becomes initiator for the next `peer-joined`.
+**Peer sync:** on `joined` and every `room-state`, `CallSession` diffs the admitted participant list against existing links:
+- destroyed/removed peers → destroy link, remove stream/status, clear pending signals;
+- new peers → create PeerLink with `role = self.id < peer.id ? "initiator" : "answerer"`, `iceServers`, local stream, and target-bound send callbacks (`sendOffer(sdp) → {type:"offer", to: peer.id, sdp}`, etc.); queue incoming signals per peer until the link exists (ICE server fetch is async), then flush;
+- each link has a per-peer generation counter so late async work from a destroyed link is ignored; `onRemoteStream` stores `remoteStreams[peer.id]`, `onStatusChange` stores `peerStatuses[peer.id]`.
 
-Because only the initiator ever creates offers (including ICE-restart offers), there is no offer collision, so the full "perfect negotiation" politeness dance is unnecessary. The answerer may request a restart via `restart-request`.
+**Aggregate status:** with no remote peers, status is `connecting` (waiting screen). With remote peers: `connected` when every link is connected; `lost` when every link is lost; `interrupted` when any link is interrupted/lost (but not all lost); otherwise `connecting`. `retry()` retries every non-connected link (fetching ICE servers again if the initial fetch failed). The connection-lost overlay appears when status is `lost`; per-tile indicators can show reconnecting peers.
 
-**PeerLink setup:**
+**Snapshot:** `phase`, aggregate `status`, `self` (`id`, `name`, `role`), `peers: PeerInfo[]` (admitted others, including roles/media/locks/chatBlocked), `peerStreams: Record<id, MediaStream>`, `peerStatuses: Record<id, CallStatus>`, `localStream`, `mediaState`, `settings: RoomSettings`, `waiting: WaitingInfo[]`, `chatMessages: ChatMessage[]`, `notice`, `prompt: { action: "ask-unmute" | "ask-camera-on"; byName: string; message: string } | null`, `audioLocked`, `videoLocked` (derived from own PeerInfo), `rejection`, `endedReason`, `endedMessage`.
 
-1. Fetch `/api/ice-servers` once per session (cache the result; refetch on manual retry only if it failed).
-2. `new RTCPeerConnection({ iceServers })`; `remoteStream = new MediaStream()`; `pc.ontrack = e => remoteStream.addTrack(e.track)`.
-3. Media lines: always negotiate one audio and one video m-line so receive-only and audio-only participants still receive both directions.
-   - **Initiator:** for each kind, `pc.addTrack(track, localStream)` if a local track exists, else `pc.addTransceiver(kind, { direction: "recvonly" })`; then `createOffer` → `setLocalDescription` → send offer.
-   - **Answerer:** `setRemoteDescription(offer)` first, then `pc.addTrack(track, localStream)` for each local track (attaches to the offered transceiver), then `createAnswer` → `setLocalDescription` → send answer.
-4. Trickle ICE: send every non-null `e.candidate.toJSON()` via `ice-candidate`. Remote candidates arriving before `remoteDescription` is set are queued and flushed afterwards.
-5. Incoming `offer` on an existing `PeerLink` is only an ICE-restart renegotiation: `setRemoteDescription(offer)` → `createAnswer` (local tracks remain attached) → `setLocalDescription` → send answer. Incoming `answer` is passed to `setRemoteDescription(answer)`.
+**Moderation handling in CallSession:**
+- `moderation` `mute` → disable local audio track immediately, update local `mediaState`; server room-state keeps it false. `camera-off` → disable local video track similarly. Show notice naming the moderator.
+- `moderation` `ask-unmute` / `ask-camera-on` → set `prompt`; `acceptPrompt()` enables the matching local track (if acquired), sends `media-state`, clears prompt; `dismissPrompt()` clears it. The server has already cleared the lock, so the participant may also use their own toggle afterwards.
+- Local toggle buttons are disabled while `audioLocked` / `videoLocked` (or no track), with a visible notice ("Muted by host", "Camera turned off by host").
+- Server `room-state` is authoritative for roles/settings/participants; client recomputes permissions and UI from `self.role` and target roles. All actions send a command; the server validates and returns `error` (shown as a transient notice/banner) on failure.
+- `removed` message → `finishEnded(reason, message)` with reasons `kicked` / `meeting-ended` / `waiting-rejected`; socket close afterward is ignored because the session is already finished. The host's `endedMessage` for `meeting-ended` with `byId === self.id` reads as ending it themselves.
+- `waiting` message → phase `waiting-approval`; `leave()` from that phase still sends `leave` and closes with `1000`.
+- `chat` message → append to `chatMessages` (cap at 200 most recent for memory); composer disabled when `!settings.chatEnabled` or own `chatBlocked`; server rejects with `chat-disabled` / `chat-blocked` and the error surfaces as a notice.
 
-**Connection status and recovery** (pure helpers in `callState.ts`, timer-driven in `PeerLink`):
+**Signaling socket loss while joined/waiting:** unexpected close stops local media, destroys all links, and shows the ended screen with "Connection lost" plus Rejoin/Home (unless a `removed` event already finished the session with a moderation reason). Automatic reconnect remains out of scope; Rejoin performs a fresh lobby join.
 
-- `connecting`: initial, or after a retry.
-- `connected`: `connectionState === "connected"` (or ICE `completed`/`connected`).
-- `interrupted`: `disconnected` or `failed`. Start a 15 s lost-timer (reset whenever `connected` returns).
-  - Initiator: on `disconnected`, after a 2 s debounce still not connected → ICE-restart offer; on `failed` → ICE-restart immediately (if no restart in flight; back off at most once per 3 s).
-  - Answerer: on `failed` (or `disconnected` still present after 3 s) send `restart-request`; initiator answers a `restart-request` with an ICE-restart offer.
-- `lost`: lost-timer expires. UI shows the connection-lost overlay with **Retry** and **Leave**.
-  - Retry → initiator performs an ICE restart; answerer sends `restart-request`; status returns to `connecting` and the 15 s timer restarts.
-  - `connected` at any point clears timers and the overlay.
-- `peer-left` or signaling socket loss always destroys the `PeerLink` first, so late events from an old connection are ignored (guard with a per-link epoch/generation).
-
-**Signaling socket loss while joined:** if the WebSocket closes unexpectedly (not initiated by Leave), the session stops local media, destroys the peer link, and the page shows the ended screen with a "connection lost" message plus Rejoin/Home. Automatic signalling reconnection is out of scope; Rejoin performs a fresh lobby join.
-
-**Media handling (`media.ts`):**
-
-- `acquireLocalMedia()`: if `!navigator.mediaDevices?.getUserMedia` or `!window.isSecureContext`, skip straight to receive-only. Otherwise try `{ audio: true, video: true }`; on failure try `{ audio: true }`; on failure return no stream. Map `NotAllowedError` / `NotFoundError` / `NotReadableError` to human-readable notices. Acquisition happens in the lobby so the preview is visible before joining; the same stream is then published on join.
-- **Toggles:** flip `track.enabled` on the local audio/video track and send `media-state`. The remote UI renders muted/camera-off indicators from the signaled state, not from remote track `mute` events (inconsistent across browsers). Track objects remain attached, so toggling is instant and race-free. `RTCRtpSender.replaceTrack(null)` was considered to save bandwidth while muted, but its async races buy little for a 2-person call.
-- **Tracks:** stopped and released on leave, lobby unmount, `pagehide`, `beforeunload`, and after a join rejection. Local preview `<video muted autoPlay playsInline>`; remote `<video autoPlay playsInline>`; call `video.play()` and, if the promise rejects (autoplay policy), show a "Tap to enable audio" affordance.
-- **Initial media state:** defaults to `{ audioEnabled: hasAudio, videoEnabled: hasVideo }` and is sent immediately after admission, so a peer that joined first receives accurate state.
-- `main.tsx` does not use `<StrictMode>`: its development-only double effect invocation would acquire and release the camera twice and trigger duplicate permission prompts. This is recorded in a code comment.
+**Media handling (`media.ts`):** unchanged acquisition fallback video+audio → audio-only → receive-only, secure-context check, notices, `setTrackEnabled`, `stopAllTracks`, initial `media-state` sent immediately after admission. Local preview always muted; remote videos `playsInline` with "Tap to enable audio" fallback on rejected `play()`. `main.tsx` omits `<StrictMode>`.
 
 ### D8. Page states and UI flow
 
-**Landing (`/`)**
+**Landing (`/`)**: unchanged behavior; creating a meeting stores the returned `hostToken` in `sessionStorage` before navigating to `/room/<roomId>`. Join input accepts invite links and room codes.
 
-- "New meeting" → `POST /api/rooms` → `navigate("/room/" + roomId)`. Disabled while pending; shows an error banner if the server is unreachable.
-- "Join a meeting" input accepts a full URL (parsed with `new URL`, path must match `/room/<id>`; also accept a bare `<id>`). Valid → navigate; invalid → inline validation message. Room ID format check: 16–64 URL-safe characters to avoid rejecting future formats while catching junk. The server remains the authority on existence.
-
-**Room page (`/room/:roomId`)** — top-level states:
+**Room page (`/room/:roomId`)** top-level states:
 
 | State | Trigger | Screen |
 |---|---|---|
 | `checking` | mount | spinner |
-| `not-found` | `GET` 404, or join rejected `room-not-found` | "Meeting not found" + Home / New meeting |
-| `full` | early check `full` (advisory) or join rejected `room-full` | "Meeting is full" + Home |
-| `lobby` | room exists | name input (prefilled from `sessionStorage`), local preview, device notices, room link + copy, Join, Leave/Back |
-| `waiting` | admitted, no peer | "Waiting for someone to join", link + copy, local preview, controls (mic/cam/leave) |
-| `calling` | admitted with peer | two-tile grid, controls, status pill/overlay |
-| `ended` | Leave clicked, or unexpected signaling close | "You left" (or "Connection lost") + Rejoin + Home |
+| `not-found` | `GET` 404, join rejected `room-not-found`, or `meeting-ended`/host ended | "Meeting not found" (or ended screen for participants) + Home / New meeting |
+| `full` | early check `full` (only when optional cap configured) or join rejected `room-full` | "Meeting is full" (mentions configured limit) + Home / New meeting |
+| `locked` | join rejected `room-locked` | "Meeting is locked" + Home / New meeting |
+| `unreachable` | GET/network failure | error + Retry / Home |
+| `lobby` | room exists | name input, local preview, notices, link + copy, Join, Leave |
+| `joining` | session created awaiting admission | spinner |
+| `waiting-approval` | server sent `waiting` | "Waiting for the host to let you in", name, local preview, Leave; no peer media until admitted |
+| `waiting` | admitted, no remote peers | waiting screen with share link + copy, local preview, controls; host/co-hosts also see participant/settings/waiting-list/chat side panels when relevant |
+| `calling` | admitted, ≥1 remote peer | responsive group tile grid + participant list + settings/waiting/chat panels + status pill/overlay + control bar |
+| `ended` | Leave, unexpected close, kicked, meeting ended, waiting rejected | Ended screen with reason-specific copy; Rejoin only for `left` / `connection-lost`, Home always |
 
-- The "full" advisory from `GET` is not final; the join rejection is. If a `full` or `not-found` result arrives after lobby media was acquired, tracks are stopped before showing the state.
-- Rejoin from `ended` re-runs the room check and acquisition, returning to `lobby` with the saved name prefilled.
-- Copy link uses `navigator.clipboard.writeText(window.location.href)`; failure shows a "Copy failed — select and copy the link" fallback with the link text visible.
-- **Waiting/peer-left:** `peer-left` → session state becomes `waiting` with a dismissible notice "`<name>` left the meeting" (cleared on next `peer-joined`).
-- **Call layout:** responsive two-tile grid (side by side on landscape/desktop, stacked on narrow portrait). Tile shows video or a camera-off placeholder (initial + name); overlay labels: name, muted icon, "You" tag. Controls: mic toggle, camera toggle, Leave; each toggle is a `<button aria-pressed>` with an accessible name ("Mute microphone"/"Unmute microphone", "Turn off camera"/"Turn on camera") and is disabled when the track was not acquired. Status pill: "Connecting…", "Connected", "Reconnecting…". Lost overlay covers the tiles with Retry/Leave.
-- Notices and status updates use `role="status"`; overlays use `role="alert"` where appropriate. Styling is a single dark-theme `styles.css` with CSS variables, system font stack, and mobile breakpoints.
+- **Join rejections** stop local media and switch to `full` / `not-found` / `locked`; `invalid-name` returns to the lobby with a message. `room-full` and `room-locked` are authoritative join rejections (not just advisory GET).
+- **Waiting room panel:** host/co-host see each waiting visitor's name with "Admit <name>" and "Reject <name>" buttons; a count/badge shows pending visitors. Rejecting a waiter shows them a declined ended screen. Non-moderators never receive the waiting list.
+- **Participant list:** every admitted participant appears with display name, "You" tag where applicable, role badge (`Host` / `Co-host`), muted/camera-off/chat-blocked indicators. Moderators see only the actions their role permits on each target:
+  - Mute / Ask to unmute (label depends on target lock state) — accessible names like "Mute Grace" / "Ask Grace to unmute".
+  - Turn off camera / Ask to turn on camera — "Turn off Grace's camera" / "Ask Grace to turn on camera".
+  - Block chat / Unblock chat — "Block Grace's chat" / "Unblock Grace's chat".
+  - Make co-host / Remove co-host — host only, target non-host.
+  - Remove from meeting — host can target any non-self; co-host only regular participants.
+- **Meeting settings (host/co-host):** toggles for "Lock meeting" / "Unlock meeting", "Waiting room" (`aria-pressed`), "Disable chat" / "Enable chat"; host-only "Mute all" and "End meeting for everyone". Settings visible to moderators only; regular participants see status badges/notices (locked/waiting room state in share area; chat disabled state in composer).
+- **Call tiles:** group grid auto-fits remote tiles plus local preview (responsive; side-by-side/stacked as space allows). Each tile shows name, role badge, camera-off placeholder with initial, muted indicator; local tile muted/mirrored/tagged "You". Tiles for peers currently reconnecting can show a subtle "Reconnecting…" note; the lost overlay with Retry/Leave appears when all remote links are lost.
+- **Control bar:** local mic/camera toggles (disabled when no track or device locked by a moderator), Leave; accessible names flip with state as before. In the waiting/solo view, Leave acts as before (ends session/ended screen). Note: existing product returns to ended screen with Rejoin after Leave.
+- **Moderation prompts/notices:** a targeted "ask to unmute/on" shows a prompt with the moderator's name and action buttons ("Unmute", "Turn on camera") plus "Dismiss"; forced mute/camera-off shows a notice and disables the matching toggle until asked. Transient notices (`role="status"`) announce participants joining/leaving, chat blocks, locks, co-host changes, and command errors; they can be dismissed.
+- **Chat panel:** accessible region labelled "Chat" with message list (sender name + text), composer labelled "Message" with Send button, empty state, disabled state with explanation when chat is disabled or the user is blocked. Messages from others and own echoed messages appear in order; panel is available in waiting/calling, hidden in lobby/waiting-approval. Chat history starts empty on join.
+- **Ended screen:** reason-specific titles/bodies for `left`, `connection-lost`, `kicked` ("You were removed from the meeting" + moderator name), `meeting-ended` ("The host ended the meeting for everyone" / "You ended the meeting for everyone"), `waiting-rejected` ("Your join request was declined"). Rejoin shown only for `left` / `connection-lost`; Home for all.
+- **Styling/a11y:** extend single dark-theme `styles.css` with panels/drawers responsive at ≤820 px / ≤600 px, 375 px layout without horizontal overflow, focus-visible rings, `role="status"` notices, `role="alert"` for lost overlay/prompts where appropriate, and semantic buttons/labels for every control.
 
 ### D9. Testing strategy
 
-- **Server unit tests (Vitest):** room ID length/entropy shape, room creation/expiry with fake timers and a short `ROOM_GRACE_MS`, re-occupying a room cancels expiry, name trimming/validation, capacity, rate limit and `MAX_ROOMS`, ICE-server response with and without TURN env.
-- **Server integration tests (Vitest, real `ws` clients against `createServer()` on an ephemeral port):** join admission and all rejection reasons, `joined` snapshots, `peer-joined`/`peer-left` isolation, offer/answer/ICE/media-state/restart-request relay, no-peer errors, malformed/oversized/not-joined handling, origin rejection (403), explicit leave and abrupt socket termination freeing the slot, heartbeat detection (short intervals injected via config).
-- **Client unit tests (Vitest + Testing Library):** landing link/code parsing, name validation, room-link helpers, `callState.ts` status transitions and the 15 s lost timer (fake timers), media fallback sequencing with mocked `getUserMedia`, `CallSession` signaling/media-state orchestration with a fake signaling transport and stubbed `RTCPeerConnection`.
-- **E2E (Playwright, Chromium, fake media):** two browser contexts, permissions granted, assertions:
-  1. Start meeting → lobby preview visible (`videoWidth > 0`) → guest opens link, enters name, joins → both show two tiles, remote videos have live frames, status "Connected".
-  2. Mute → remote shows muted indicator; unmute clears it; camera off → remote shows placeholder; camera on restores.
-  3. Refresh the guest page while host stays → guest rejoins and media resumes.
-  4. Third visitor is rejected with "Meeting is full"; the existing call stays connected.
-  5. Leave → leaver sees ended screen, host sees waiting + left notice; leaver rejoins and reconnects.
-  6. Unknown room link → "Meeting not found".
-- **Manual verification before calling it done:** two real devices on different networks (one on cellular data), checking audio/video, toggles, refresh, and — if TURN credentials are configured — a connection through TURN. Automated tests cannot prove NAT traversal.
+- **Server unit tests (Vitest):** room ID/host token shape and uniqueness, defaults (`waitingRoomEnabled=false`, `locked=false`, `chatEnabled=true`), unlimited admission by default, optional `MAX_PARTICIPANTS` override, host token admission, host transfer/promotion/reclaim, lock/waiting/chat toggles, join admission order, grace-period expiry with waiters cleanup, ICE-server config.
+- **Server integration tests (Vitest, real `ws` clients on ephemeral port):**
+  - multi-participant admission (three or more with default unlimited config); optional cap `room-full`; `room-locked`; host token host role; guest role participant; promotion when a guest joins an empty room;
+  - waiting room: `waiting` reply, moderator waiting list, non-moderators receive no waiting list, admit (existing participants get room-state, newcomer joins media), reject (removed + 4005), waiting-room disabled auto-admits all waiters in arrival order regardless of lock (or rejects overflow with `room-full` when optional cap is full), waiter leave/abrupt close cleanup, expired room notifies waiters;
+  - targeted offer/answer/ICE/restart-request routing between mesh peers, unknown target errors/drops, no cross-room leakage, room-state broadcasts on media-state;
+  - moderation permissions: host can mute/ask-unmute/camera-off/ask-camera-on/kick/block-chat co-host and participants; co-host can only moderate regular participants; co-host/host/participant forbidden commands → `permission-denied`; host-only `set-cohost`, `mute-all`, `end-meeting`; locks prevent target re-enabling audio/video; ask clears lock; mute-all mutes all non-host; co-host grant/revoke reflected in room-state; kick removes + 4006; end-meeting removes room + 4007 to everyone + later join not found; host leave promotes co-host/participant; original host token reclaims host;
+  - chat: broadcast to all admitted including sender, disabled → `chat-disabled`, blocked → `chat-blocked`, unblock works, empty/overlong → invalid-message, no history for late joiner;
+  - existing validation, origin, heartbeat, malformed/oversized tests updated for new protocol.
+- **Client unit tests (Vitest + Testing Library):** protocol parser for every new message/role/error; host-token storage helpers; `CallSession` mesh sync (multiple PeerLinks, initiator rule based on IDs, per-peer streams/statuses, removal, retry all), moderation event handling (forced mute/camera-off disables tracks, asks set prompt, accept enables + sends media-state), chat send/receive, waiting phase, removed/ended reasons, room-state settings/roles; permissions helper matrix; component tests for ParticipantList actions visibility, MeetingSettings toggles, WaitingList, ChatPanel states, WaitingApproval, moderation prompt, EndedScreen reasons, CallView multi-tile; RoomPage integration for waiting-approval, locked/full/ended reasons, host-token join.
+- **E2E (Playwright, Chromium, fake media; a separate run with low `MAX_PARTICIPANTS` covers the optional cap):**
+  1. Existing two-party call/toggles/leave/rejoin still pass with mesh protocol.
+  2. Unlimited default: host plus at least two guests (three admitted participants with no cap configured) each see tiles for all others and media flows pairwise.
+  3. Host starts meeting; guest joins; host sees participant list; guest cannot see host-only/moderation actions when not permitted.
+  4. Host mutes guest → guest mic disabled/muted by host; guest cannot unmute until host asks; ask to unmute prompt → guest accepts → audio enabled. Host turns off guest camera → placeholder; ask camera on → guest accepts → video returns.
+  5. Host promotes guest to co-host; third participant joins; co-host mutes/kicks/blocks chat on third; co-host cannot mute host, assign co-host, or end meeting (host-only controls absent and server rejects).
+  6. Chat: participants exchange messages; host disables chat → composers disabled and send rejected; re-enable; host blocks guest chat → guest blocked while others chat; unblock.
+  7. Waiting room: host enables waiting room; new guest waits; host/co-host admit one and reject another (declined screen); admitted guest connects.
+  8. Lock meeting: host locks; new visitor sees locked; existing call unaffected; unlock allows join.
+  9. Mute all mutes every non-host participant (including co-hosts); host remains unmuted.
+  10. End meeting for everyone: host clicks → all participants/waiters see ended screen, link later shows not found.
+  11. Optional capacity (server started with low `MAX_PARTICIPANTS`): fill cap → next visitor sees "Meeting is full" while call stays connected.
+  12. Responsive/no-overflow/focus check updated for side panels on 375×667 and 1440×900.
+- **Manual verification before calling it done:** deployed three-plus devices on different networks (one cellular), checking audio/video, moderation controls, waiting room, chat, refresh/rejoin, and TURN if configured.
 
 ### D10. Deployment and operations
 
-- **Client (Vercel / Netlify / Cloudflare Pages):** root directory `client/`, build `npm run build`, output `dist/`, SPA fallback rewrite to `/index.html`, env `VITE_SERVER_URL=https://<server-host>` (and optionally `VITE_APP_NAME`).
-- **Server (Render Web Service / Railway / Fly.io):** root directory `server/`, build `npm ci && npm run build`, start `npm start`, health check `/health`, env `ALLOWED_ORIGINS=https://<client-host>`, optional TURN vars. Must be a long-lived process with WebSockets enabled, single instance.
+- **Client (Vercel / Netlify / Cloudflare Pages):** root directory `client/`, build `npm run build`, output `dist/`, SPA fallback rewrite to `/index.html` (checked-in `client/vercel.json` and root `vercel.json` for Vercel), env `VITE_SERVER_URL=https://<server-host>` (and optionally `VITE_APP_NAME`). `VITE_*` is baked at build time; redeploy after changing.
+- **Server (Render Web Service / Railway / Fly.io):** root directory `server/`, build `npm ci && npm run build`, start `npm start`, health check `/health`, env `ALLOWED_ORIGINS=https://<client-host>`, optional `MAX_PARTICIPANTS`, TURN vars. Must be a long-lived process with WebSockets enabled, single instance.
 - HTTPS is mandatory end to end; camera/mic will not work on plain HTTP outside localhost.
-- **Rollback:** stateless deploys; roll back by redeploying the previous client/server build. Rooms live in memory, so a server rollback/restart simply ends active rooms (participants see the ended screen and can start a new meeting).
-- README documents local setup (`server` + `client` + `e2e`), env files, test commands, and the deployment runbook.
+- **Rollback:** stateless deploys; roll back by redeploying the previous client/server build. Rooms live in memory, so a server rollback/restart simply ends active rooms (participants see the ended/rejoin flow or "Meeting not found").
+- README documents local setup, env vars, moderation behavior/limits, test commands, and deployment runbook.
 
 ## Risks / Trade-offs
 
-- **[No TURN by default → some real networks fail to connect]** → TURN is fully supported through env config and documented as the fix; the UI surfaces connection-lost with Retry/Leave instead of hanging. README explains how to add credentials from a TURN provider or self-hosted coturn.
-- **[In-memory, single-instance rooms]** → restart loses rooms and the service cannot scale horizontally. Acceptable for an ephemeral 2-person MVP; the grace period covers refreshes, and future work could move rooms to Redis with a pub/sub adapter. `GET /api/rooms/:id` returning 404 after restart is the honest behavior.
-- **[Free-tier cold starts / idle spin-down]** → first request after idle can take tens of seconds. Client shows pending states; README suggests a keep-alive ping or a host without spin-down.
-- **[Unauthenticated link access]** → anyone holding the link can take a free seat; the two-seat cap and unguessable 128-bit IDs bound exposure. No end-to-end identity or room lock is claimed.
-- **[Grace period keeps ended meetings reachable for 10 minutes]** → intentional to make refresh and quick rejoin work; configurable via `ROOM_GRACE_MS`.
-- **[Muted tracks still consume some bandwidth]** with `track.enabled = false` → negligible for a two-person call and avoids renegotiation races.
-- **[Browser quirks: iOS Safari autoplay/playsInline, permission prompts]** → `muted` local preview, `playsInline` everywhere, handling rejected `play()` promises, and receive-only fallback when capture is impossible. E2E runs on Chromium; manual device checks cover Safari/Firefox.
-- **[Signaling frame floods]** → validated schemas, 64 KiB application limit, 256 KiB hard cap, plus per-IP creation limits. No per-socket message rate limit in this version; acceptable for the scope and noted for future hardening.
+- **[Full-mesh bandwidth grows quadratically]** → no fixed participant cap is imposed by default per product requirement, and each client uploads its media once per peer while rendering grows linearly with tiles. The docs state the practical browser/network limits and that very large meetings require an SFU, which is out of scope; operators who want a hard ceiling can set optional `MAX_PARTICIPANTS`.
+- **[Unauthenticated link access / host token]** → anyone with the link can join (unless locked/waiting room); host token is a bearer secret in the creator's tab. Display names are not unique. Kicks are not persistent bans; locked/waiting controls are the gate. Documented limitation.
+- **[No TURN by default → some real networks fail to connect]** → TURN is fully supported through env config; per-peer connection-lost UI offers Retry/Leave.
+- **[In-memory, single-instance rooms]** → restart loses rooms, chat history, and moderation state; cannot scale horizontally. Acceptable for anonymous ephemeral meetings; future work could move rooms to Redis.
+- **[Free-tier cold starts / idle spin-down]** → first request after idle can be slow; client shows pending states; README suggests always-on instance.
+- **[Grace period keeps ended/left rooms reachable for 10 minutes]** → intentional for refresh/rejoin; configurable via `ROOM_GRACE_MS`. `end-meeting` deletes immediately.
+- **[Moderation asks can be ignored]** → by design: forced mute/camera-off uses server locks; ask-unmute/ask-camera-on only prompts and clears the lock. Moderators can force again or remove the participant.
+- **[Chat spam/abuse]** → message length limit and 64 KiB frame limit; no rate limiter in this version; no chat persistence. Noted for future hardening.
+- **[Browser quirks: iOS Safari autoplay/playsInline, permission prompts]** → muted local preview, `playsInline`, `play()` rejection fallback, receive-only fallback. E2E runs on Chromium; manual device checks cover Safari/Firefox.
+- **[Signaling frame floods]** → validated schemas, 64 KiB application limit, 256 KiB hard cap, per-IP creation limit; no per-socket message rate limit in this version.
 
 ## Migration Plan
 
-Greenfield delivery; no data migration. Suggested implementation order (detailed in `tasks.md`):
+This revision extends the existing implementation; no external data migration. Suggested implementation order (detailed in `tasks.md`, groups 9–14):
 
-1. Server foundation: config, room registry, REST endpoints, protocol schemas, WebSocket signaling, tests.
-2. Client foundation: Vite app, landing page, API client, room check/link helpers, tests.
-3. Call engine: media acquisition/fallback, `CallSession`/`PeerLink`, signaling client, recovery logic, unit tests.
-4. Call UI: lobby, waiting room, tiles, controls, indicators, lost overlay, ended screen, responsive styling.
-5. E2E suite with fake media; fix issues found.
-6. Deployment (client + server + HTTPS), TURN configuration if available, manual cross-network verification, README.
+1. Server protocol/config/room-registry changes: roles, host token, unlimited admission by default with optional operator cap, waiting list, settings, chat, moderation primitives.
+2. Server WebSocket integration: admission/waiting, targeted mesh relay, room-state broadcasts, moderation commands/permissions, chat, kick/end, host transfer, heartbeat cleanup; tests.
+3. Client protocol + call engine: mesh `CallSession` with per-peer links, room-state sync, host token storage, moderation prompts/actions, chat, waiting/removed states; tests.
+4. Client UI: participant list, meeting settings, waiting list, waiting approval, chat panel, moderation prompts, multi-tile call view, ended/locked/full screens, responsive CSS; tests.
+5. E2E updates and new moderation/waiting/chat/end/lock/capacity/responsive specs.
+6. Docs/env examples and final automated gate; manual real-device verification if deployable.
 
 ## Open Questions
 
-- Final product name/branding and copy (implementation can use a neutral working title with `VITE_APP_NAME`).
-- Which TURN provider (or self-hosted coturn) to use when moving beyond STUN-only; this only changes env values, not the design.
-- Whether accounts, scheduling, or more participants come next; each would be a separate change (the latter would replace P2P with an SFU).
+- Final product name/branding and copy (implementation uses a neutral working title with `VITE_APP_NAME`).
+- Which TURN provider (or self-hosted coturn) to use beyond STUN-only; only changes env values.
+- Whether an SFU for large-scale calls, accounts, or persistent moderation come next; each would be a separate change.

@@ -110,4 +110,47 @@ describe("ControlBar", () => {
     expect(screen.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Turn on camera" })).toBeDisabled();
   });
+
+  it("locks and labels a force-muted microphone and camera until the lock clears", async () => {
+    const user = userEvent.setup();
+    const { props, rerender } = setup({
+      mediaState: { audioEnabled: false, videoEnabled: false },
+      audioLocked: true,
+      videoLocked: true,
+    });
+
+    const audio = screen.getByRole("button", { name: "Unmute microphone" });
+    const video = screen.getByRole("button", { name: "Turn on camera" });
+    expect(audio).toBeDisabled();
+    expect(video).toBeDisabled();
+    expect(audio).toHaveClass("control-btn--locked");
+    expect(video).toHaveClass("control-btn--locked");
+
+    const locks = screen.getByTestId("control-locks");
+    expect(locks).toHaveTextContent("Muted by host");
+    expect(locks).toHaveTextContent("Camera turned off by host");
+
+    await user.click(audio);
+    await user.click(video);
+    expect(props.onToggleAudio).not.toHaveBeenCalled();
+    expect(props.onToggleVideo).not.toHaveBeenCalled();
+
+    // Leave remains available while locked.
+    await user.click(screen.getByRole("button", { name: "Leave" }));
+    expect(props.onLeave).toHaveBeenCalledTimes(1);
+
+    // Only the audio lock: camera stays clickable and only one label shows.
+    rerender(
+      <ControlBar
+        {...props}
+        mediaState={{ audioEnabled: false, videoEnabled: true }}
+        audioLocked
+        videoLocked={false}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Turn off camera" })).toBeEnabled();
+    expect(screen.getByTestId("control-locks")).toHaveTextContent("Muted by host");
+    expect(screen.getByTestId("control-locks")).not.toHaveTextContent("Camera turned off by host");
+  });
 });

@@ -11,13 +11,22 @@ function baseSnapshot(): SessionSnapshot {
     phase: "joining",
     status: "connecting",
     self: null,
-    peer: null,
+    peers: [],
+    peerStreams: {},
+    peerStatuses: {},
     localStream: null,
-    remoteStream: null,
     mediaState: { audioEnabled: false, videoEnabled: false },
+    settings: { locked: false, waitingRoomEnabled: false, chatEnabled: true },
+    waiting: [],
+    chatMessages: [],
     notice: null,
+    prompt: null,
+    audioLocked: false,
+    videoLocked: false,
+    chatBlocked: false,
     rejection: null,
     endedReason: null,
+    endedMessage: null,
   };
 }
 
@@ -89,7 +98,12 @@ describe("useCallSession", () => {
 
     expect(created).toHaveLength(1);
     const fake = created[0];
-    expect(fake.options).toEqual({ roomId: ROOM_ID, displayName: "Ada", localStream: stream });
+    expect(fake.options).toEqual({
+      roomId: ROOM_ID,
+      displayName: "Ada",
+      hostToken: null,
+      localStream: stream,
+    });
     expect(returned).toBe(fake);
     expect(result.current.session).toBe(fake);
     expect(result.current.snapshot).toEqual(fake.snapshot);
@@ -104,22 +118,32 @@ describe("useCallSession", () => {
     const fake = created[0];
 
     act(() => {
-      fake.emit({ phase: "waiting", self: { id: "p1", name: "Ada" }, notice: null });
+      fake.emit({ phase: "waiting", self: { id: "p1", name: "Ada", role: "host" }, notice: null });
     });
     expect(result.current.snapshot?.phase).toBe("waiting");
-    expect(result.current.snapshot?.self).toEqual({ id: "p1", name: "Ada" });
+    expect(result.current.snapshot?.self).toEqual({ id: "p1", name: "Ada", role: "host" });
 
     act(() => {
       fake.emit({
         phase: "calling",
         status: "connected",
-        peer: { id: "p2", name: "Grace", mediaState: { audioEnabled: true, videoEnabled: true } },
+        peers: [
+          {
+            id: "p2",
+            name: "Grace",
+            role: "participant",
+            mediaState: { audioEnabled: true, videoEnabled: true },
+            audioLocked: false,
+            videoLocked: false,
+            chatBlocked: false,
+          },
+        ],
       });
     });
     expect(result.current.snapshot).toMatchObject({
       phase: "calling",
       status: "connected",
-      peer: { id: "p2", name: "Grace" },
+      peers: [{ id: "p2", name: "Grace" }],
     });
 
     act(() => {
@@ -128,15 +152,30 @@ describe("useCallSession", () => {
     expect(result.current.snapshot?.mediaState).toEqual({ audioEnabled: false, videoEnabled: true });
 
     act(() => {
-      fake.emit({ phase: "ended", endedReason: "left", localStream: null, remoteStream: null });
+      fake.emit({ phase: "ended", endedReason: "kicked", localStream: null, peerStreams: {} });
     });
-    expect(result.current.snapshot).toMatchObject({ phase: "ended", endedReason: "left" });
+    expect(result.current.snapshot).toMatchObject({ phase: "ended", endedReason: "kicked" });
+  });
+
+  it("passes the host token through to the session when starting", () => {
+    const { result, created } = setup();
+
+    act(() => {
+      result.current.start({
+        roomId: ROOM_ID,
+        displayName: "Ada",
+        hostToken: "host-secret",
+        localStream: null,
+      });
+    });
+
+    expect(created[0].options.hostToken).toBe("host-secret");
   });
 
   it("picks up a snapshot change that happened before React subscribed", () => {
     const { result } = setup((_options, fake) => {
       // Simulate a server response arriving immediately after construction.
-      fake.emit({ phase: "waiting", self: { id: "p1", name: "Ada" } });
+      fake.emit({ phase: "waiting", self: { id: "p1", name: "Ada", role: "host" } });
     });
 
     act(() => {
@@ -144,7 +183,7 @@ describe("useCallSession", () => {
     });
 
     expect(result.current.snapshot?.phase).toBe("waiting");
-    expect(result.current.snapshot?.self).toEqual({ id: "p1", name: "Ada" });
+    expect(result.current.snapshot?.self).toEqual({ id: "p1", name: "Ada", role: "host" });
   });
 
   it("stop disposes the session, unsubscribes, and clears session and snapshot", () => {
@@ -214,7 +253,7 @@ describe("useCallSession", () => {
     expect(second.options.localStream).toBe(stream2);
 
     act(() => {
-      second.emit({ phase: "waiting", self: { id: "p9", name: "Ada" } });
+      second.emit({ phase: "waiting", self: { id: "p9", name: "Ada", role: "host" } });
     });
     expect(result.current.snapshot?.phase).toBe("waiting");
 

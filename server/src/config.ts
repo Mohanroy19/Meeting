@@ -25,6 +25,8 @@ export interface ServerConfig {
   roomGraceMs: number;
   maxRooms: number;
   roomCreateLimitPerMinute: number;
+  /** Optional operator-imposed admitted-participant cap; null = no fixed cap. */
+  maxParticipants: number | null;
   stunUrls: string[];
   turn: TurnConfig | null;
   /** Ping interval for dead signaling connections; injectable for tests. */
@@ -63,6 +65,26 @@ function parseInteger(
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new ConfigError(`${name} must be between ${min} and ${max}, got ${raw}`);
+  }
+  return value;
+}
+
+/**
+ * Parse the optional per-room participant cap. Unset, empty, or `0` means no
+ * fixed cap (null); any other value must be an integer >= 2 and <= 10000.
+ */
+function parseMaxParticipants(env: Env): number | null {
+  const raw = readValue(env, "MAX_PARTICIPANTS");
+  if (raw === undefined) return null;
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`MAX_PARTICIPANTS must be an integer, got "${raw}"`);
+  }
+  const value = Number(raw);
+  if (value === 0) return null;
+  if (!Number.isSafeInteger(value) || value < 2 || value > 10_000) {
+    throw new ConfigError(
+      `MAX_PARTICIPANTS must be 0 (unlimited) or an integer between 2 and 10000, got ${raw}`,
+    );
   }
   return value;
 }
@@ -152,6 +174,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
       1,
       100_000,
     ),
+    maxParticipants: parseMaxParticipants(env),
     stunUrls: parseStunUrls(env),
     turn: parseTurn(env),
     heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,

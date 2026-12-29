@@ -25,6 +25,7 @@ export function createServer(config: ServerConfig): MeetingServer {
     graceMs: config.roomGraceMs,
     maxRooms: config.maxRooms,
     createLimitPerMinute: config.roomCreateLimitPerMinute,
+    maxParticipants: config.maxParticipants,
   });
   const httpServer = http.createServer();
   const httpHandler = createHttpHandler({ config, registry });

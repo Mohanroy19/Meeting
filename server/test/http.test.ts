@@ -11,6 +11,7 @@ const baseConfig: ServerConfig = {
   roomGraceMs: 600_000,
   maxRooms: 100,
   roomCreateLimitPerMinute: 1000,
+  maxParticipants: null,
   stunUrls: ["stun:stun.l.google.com:19302"],
   turn: null,
   heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -31,7 +32,7 @@ async function createRoom(baseUrl: string, ip = "198.51.100.20"): Promise<string
     headers: { "x-forwarded-for": ip },
   });
   expect(response.status).toBe(201);
-  const body = (await response.json()) as { roomId: string };
+  const body = (await response.json()) as { roomId: string; hostToken: string };
   return body.roomId;
 }
 
@@ -49,33 +50,95 @@ describe("REST API", () => {
     expect(await response.json()).toEqual({ status: "ok" });
   });
 
-  it("POST /api/rooms creates a room and GET /api/rooms/:id reports it", async () => {
+  it("POST /api/rooms creates a room with a host token and GET /api/rooms/:id reports it", async () => {
     const { baseUrl, server } = await start();
     const response = await fetch(`${baseUrl}/api/rooms`, { method: "POST" });
     expect(response.status).toBe(201);
-    const body = (await response.json()) as { roomId: string };
+    const body = (await response.json()) as { roomId: string; hostToken: string };
+    expect(Object.keys(body).sort()).toEqual(["hostToken", "roomId"]);
     expect(body.roomId).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(server.registry.getRoom(body.roomId)).toBeDefined();
+    expect(body.hostToken).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(body.hostToken).not.toBe(body.roomId);
+    const room = server.registry.getRoom(body.roomId);
+    expect(room).toBeDefined();
+    expect(room?.hostToken).toBe(body.hostToken);
 
     const infoResponse = await fetch(`${baseUrl}/api/rooms/${body.roomId}`);
     expect(infoResponse.status).toBe(200);
-    expect(await infoResponse.json()).toEqual({
+    const info = (await infoResponse.json()) as Record<string, unknown>;
+    expect(info).toEqual({
       roomId: body.roomId,
       participantCount: 0,
+      maxParticipants: null,
       full: false,
+      locked: false,
+      waitingRoomEnabled: false,
+    });
+    expect(info).not.toHaveProperty("hostToken");
+  });
+
+  it("issues distinct host tokens for distinct rooms", async () => {
+    const { baseUrl } = await start();
+    const first = (await (await fetch(`${baseUrl}/api/rooms`, { method: "POST" })).json()) as {
+      roomId: string;
+      hostToken: string;
+    };
+    const second = (await (await fetch(`${baseUrl}/api/rooms`, { method: "POST" })).json()) as {
+      roomId: string;
+      hostToken: string;
+    };
+    expect(first.roomId).not.toBe(second.roomId);
+    expect(first.hostToken).not.toBe(second.hostToken);
+  });
+
+  it("admits unlimited participants by default and reports full=false", async () => {
+    const { baseUrl, server } = await start();
+    const roomId = await createRoom(baseUrl);
+    const ws = {} as WebSocket;
+    for (const name of ["Ada", "Grace", "Linus", "Margaret"]) {
+      expect(server.registry.join(roomId, name, ws).ok).toBe(true);
+    }
+
+    const response = await fetch(`${baseUrl}/api/rooms/${roomId}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      roomId,
+      participantCount: 4,
+      maxParticipants: null,
+      full: false,
+      locked: false,
+      waitingRoomEnabled: false,
     });
   });
 
-  it("reports full=true once two participants are in the room", async () => {
-    const { baseUrl, server } = await start();
+  it("reports the optional cap, full=true at the cap, and lock/waiting-room settings", async () => {
+    const { baseUrl, server } = await start({ maxParticipants: 2 });
     const roomId = await createRoom(baseUrl);
     const ws = {} as WebSocket;
     expect(server.registry.join(roomId, "Ada", ws).ok).toBe(true);
     expect(server.registry.join(roomId, "Grace", ws).ok).toBe(true);
+    server.registry.setLocked(roomId, true);
+    server.registry.setWaitingRoom(roomId, true);
 
     const response = await fetch(`${baseUrl}/api/rooms/${roomId}`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ roomId, participantCount: 2, full: true });
+    expect(await response.json()).toEqual({
+      roomId,
+      participantCount: 2,
+      maxParticipants: 2,
+      full: true,
+      locked: true,
+      waitingRoomEnabled: true,
+    });
+  });
+
+  it("reports 404 for a room that was ended", async () => {
+    const { baseUrl, server } = await start();
+    const roomId = await createRoom(baseUrl);
+    expect(server.registry.endRoom(roomId)).not.toBeNull();
+    const response = await fetch(`${baseUrl}/api/rooms/${roomId}`);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "room-not-found" });
   });
 
   it("returns a JSON 404 for unknown rooms and unknown routes", async () => {

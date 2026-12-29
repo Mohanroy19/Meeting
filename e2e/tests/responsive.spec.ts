@@ -2,9 +2,13 @@ import { expect, test, type Page } from "../fixtures";
 import {
   expectLandingPage,
   expectLobbyWithLivePreview,
+  expectNoHorizontalOverflow,
+  expectPanelsWithinViewport,
   expectTwoPartyCall,
   expectWaitingRoom,
+  localTile,
   openRoomLobby,
+  remoteTiles,
   startNewMeeting,
   submitLobby,
 } from "../helpers";
@@ -15,16 +19,6 @@ const VISUAL_OUT = process.env.VISUAL_OUT ?? "";
 async function snap(page: Page, name: string): Promise<void> {
   if (VISUAL_OUT === "") return;
   await page.screenshot({ path: `${VISUAL_OUT}/${name}.png`, fullPage: true });
-}
-
-async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      ),
-    )
-    .toBeLessThanOrEqual(1);
 }
 
 /**
@@ -103,6 +97,7 @@ for (const viewport of VIEWPORTS) {
     await expectWaitingRoom(host);
     await expectNoHorizontalOverflow(host);
     await expectControlsWithinViewport(host, viewport.width);
+    await expectPanelsWithinViewport(host, viewport.width);
     await snap(host, `${viewport.name}-waiting`);
 
     // --- Two-party call ---------------------------------------------------
@@ -118,12 +113,13 @@ for (const viewport of VIEWPORTS) {
     for (const page of [host, guest]) {
       await expectNoHorizontalOverflow(page);
       await expectControlsWithinViewport(page, viewport.width);
+      await expectPanelsWithinViewport(page, viewport.width);
       await snap(page, `${viewport.name}-${page === host ? "host" : "guest"}-call`);
     }
 
     // Tile layout: side by side on desktop/landscape, stacked in portrait.
-    const remoteBox = await host.getByTestId("tile-remote").boundingBox();
-    const localBox = await host.getByTestId("tile-local").boundingBox();
+    const remoteBox = await remoteTiles(host).first().boundingBox();
+    const localBox = await localTile(host).boundingBox();
     expect(remoteBox).not.toBeNull();
     expect(localBox).not.toBeNull();
     if (viewport.stacked) {

@@ -2,7 +2,8 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createRoom } from "../src/lib/api";
+import { ApiError, createRoom, type CreatedRoom } from "../src/lib/api";
+import { hostTokenKey, loadHostToken } from "../src/lib/hostToken";
 import {
   EMPTY_ROOM_INPUT_MESSAGE,
   FOREIGN_LINK_MESSAGE,
@@ -41,6 +42,7 @@ function renderLanding() {
 
 beforeEach(() => {
   createRoomMock.mockReset();
+  window.sessionStorage.clear();
 });
 
 afterEach(() => {
@@ -48,8 +50,8 @@ afterEach(() => {
 });
 
 describe("LandingPage: New meeting", () => {
-  it("creates a room and navigates to its page", async () => {
-    createRoomMock.mockResolvedValue({ roomId: ROOM_ID });
+  it("creates a room, saves its host token, and navigates to its page", async () => {
+    createRoomMock.mockResolvedValue({ roomId: ROOM_ID, hostToken: "host-secret-token" });
     const user = userEvent.setup();
     renderLanding();
 
@@ -59,10 +61,12 @@ describe("LandingPage: New meeting", () => {
       `room:${ROOM_ID}|path:/room/${ROOM_ID}|search:`,
     );
     expect(createRoomMock).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(hostTokenKey(ROOM_ID))).toBe("host-secret-token");
+    expect(loadHostToken(ROOM_ID)).toBe("host-secret-token");
   });
 
   it("shows a pending state and ignores repeat clicks while creating", async () => {
-    let resolveRoom!: (value: { roomId: string }) => void;
+    let resolveRoom!: (value: CreatedRoom) => void;
     createRoomMock.mockReturnValue(
       new Promise((resolve) => {
         resolveRoom = resolve;
@@ -79,8 +83,9 @@ describe("LandingPage: New meeting", () => {
     await user.click(pendingButton);
     expect(createRoomMock).toHaveBeenCalledTimes(1);
 
-    resolveRoom({ roomId: ROOM_ID });
+    resolveRoom({ roomId: ROOM_ID, hostToken: "host-secret-token" });
     expect(await screen.findByTestId("room-route")).toHaveTextContent(ROOM_ID);
+    expect(loadHostToken(ROOM_ID)).toBe("host-secret-token");
   });
 
   it.each([

@@ -8,6 +8,10 @@ export interface ControlBarProps {
   hasAudio: boolean;
   /** False when no live camera track was acquired (control is disabled). */
   hasVideo: boolean;
+  /** True while a moderator has force-muted the local microphone. */
+  audioLocked?: boolean;
+  /** True while a moderator has turned off the local camera. */
+  videoLocked?: boolean;
   onToggleAudio: () => void;
   onToggleVideo: () => void;
   onLeave: () => void;
@@ -18,12 +22,16 @@ export interface ControlBarProps {
  *
  * Each toggle is a `<button aria-pressed>`: pressed means the device is off
  * (muted / camera off). The accessible name flips between the action it will
- * perform. Toggles without an acquired track are disabled.
+ * perform. Toggles without an acquired track are disabled, and a moderator's
+ * force-mute / camera-off lock keeps the matching toggle disabled until the
+ * moderator asks the participant to turn it back on.
  */
 export function ControlBar({
   mediaState,
   hasAudio,
   hasVideo,
+  audioLocked = false,
+  videoLocked = false,
   onToggleAudio,
   onToggleVideo,
   onLeave,
@@ -35,10 +43,10 @@ export function ControlBar({
     <div className="control-bar" role="group" aria-label="Call controls">
       <button
         type="button"
-        className={`control-btn${audioOff ? " control-btn--off" : ""}`}
+        className={`control-btn${audioOff ? " control-btn--off" : ""}${audioLocked ? " control-btn--locked" : ""}`}
         aria-label={audioOff ? "Unmute microphone" : "Mute microphone"}
         aria-pressed={audioOff}
-        disabled={!hasAudio}
+        disabled={!hasAudio || audioLocked}
         onClick={onToggleAudio}
       >
         {audioOff ? <MicOffIcon /> : <MicIcon />}
@@ -47,10 +55,10 @@ export function ControlBar({
 
       <button
         type="button"
-        className={`control-btn${videoOff ? " control-btn--off" : ""}`}
+        className={`control-btn${videoOff ? " control-btn--off" : ""}${videoLocked ? " control-btn--locked" : ""}`}
         aria-label={videoOff ? "Turn on camera" : "Turn off camera"}
         aria-pressed={videoOff}
-        disabled={!hasVideo}
+        disabled={!hasVideo || videoLocked}
         onClick={onToggleVideo}
       >
         {videoOff ? <CameraOffIcon /> : <CameraIcon />}
@@ -66,6 +74,13 @@ export function ControlBar({
         <LeaveIcon />
         <span className="control-btn__text">Leave</span>
       </button>
+
+      {(audioLocked || videoLocked) && (
+        <div className="control-bar__locks" data-testid="control-locks">
+          {audioLocked && <span className="control-lock">Muted by host</span>}
+          {videoLocked && <span className="control-lock">Camera turned off by host</span>}
+        </div>
+      )}
     </div>
   );
 }

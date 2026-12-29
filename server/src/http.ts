@@ -71,7 +71,7 @@ export function createHttpHandler({ config, registry }: HttpHandlerDeps) {
       req.resume();
       const result = registry.createRoom(clientIp(req));
       if (result.ok) {
-        sendJson(res, 201, { roomId: result.room.id });
+        sendJson(res, 201, { roomId: result.room.id, hostToken: result.room.hostToken });
       } else if (result.reason === "rate-limited") {
         sendJson(res, 429, { error: "rate-limited" });
       } else {
