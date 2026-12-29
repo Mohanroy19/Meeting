@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import { ConfigError, loadConfig, toIceServers } from "../src/config.js";
+
+describe("loadConfig", () => {
+  it("uses documented defaults when the environment is empty", () => {
+    expect(loadConfig({})).toEqual({
+      port: 3001,
+      allowedOrigins: ["http://localhost:5173"],
+      roomGraceMs: 600_000,
+      maxRooms: 5000,
+      roomCreateLimitPerMinute: 60,
+      stunUrls: ["stun:stun.l.google.com:19302"],
+      turn: null,
+      heartbeatIntervalMs: 10_000,
+    });
+  });
+
+  it("parses overrides, normalizes origins, and enables TURN when fully configured", () => {
+    const config = loadConfig({
+      PORT: "8080",
+      ALLOWED_ORIGINS: "https://meet.example.com/, https://admin.example.com",
+      ROOM_GRACE_MS: "120000",
+      MAX_ROOMS: "50",
+      ROOM_CREATE_LIMIT_PER_MINUTE: "10",
+      STUN_URLS: "stun:a.example.com:3478, stuns:b.example.com:5349",
+      TURN_URLS: "turn:turn.example.com:3478, turns:turn.example.com:5349",
+      TURN_USERNAME: "alice",
+      TURN_CREDENTIAL: "s3cret",
+    });
+
+    expect(config).toEqual({
+      port: 8080,
+      allowedOrigins: ["https://meet.example.com", "https://admin.example.com"],
+      roomGraceMs: 120000,
+      maxRooms: 50,
+      roomCreateLimitPerMinute: 10,
+      stunUrls: ["stun:a.example.com:3478", "stuns:b.example.com:5349"],
+      turn: {
+        urls: ["turn:turn.example.com:3478", "turns:turn.example.com:5349"],
+        username: "alice",
+        credential: "s3cret",
+      },
+      heartbeatIntervalMs: 10_000,
+    });
+  });
+
+  it("treats empty strings as unset and deduplicates origins", () => {
+    const config = loadConfig({
+      PORT: "  ",
+      ALLOWED_ORIGINS: "http://localhost:5173, http://localhost:5173/",
+      TURN_URLS: "",
+      TURN_USERNAME: "",
+      TURN_CREDENTIAL: "",
+      MAX_ROOMS: "1",
+    });
+    expect(config.port).toBe(3001);
+    expect(config.allowedOrigins).toEqual(["http://localhost:5173"]);
+    expect(config.turn).toBeNull();
+    expect(config.maxRooms).toBe(1);
+  });
+
+  it("allows port 0 for ephemeral listeners", () => {
+    expect(loadConfig({ PORT: "0" }).port).toBe(0);
+  });
+
+  describe("TURN configuration", () => {
+    it.each([
+      ["TURN_URLS only", { TURN_URLS: "turn:turn.example.com:3478" }],
+      ["TURN_URLS and username without credential", { TURN_URLS: "turn:t:3478", TURN_USERNAME: "u" }],
+      ["username and credential without URLs", { TURN_USERNAME: "u", TURN_CREDENTIAL: "c" }],
+      ["credential only", { TURN_CREDENTIAL: "c" }],
+    ])("rejects partial configuration: %s", (_label, env) => {
+      expect(() => loadConfig(env)).toThrow(ConfigError);
+      expect(() => loadConfig(env)).toThrow(/TURN is partially configured/);
+    });
+
+    it("rejects TURN URLs with a non-TURN scheme", () => {
+      expect(() =>
+        loadConfig({
+          TURN_URLS: "http://turn.example.com",
+          TURN_USERNAME: "u",
+          TURN_CREDENTIAL: "c",
+        }),
+      ).toThrow(/TURN_URLS entry/);
+    });
+  });
+
+  it.each([
+    ["PORT non-numeric", { PORT: "abc" }, /PORT must be an integer/],
+    ["PORT negative", { PORT: "-1" }, /PORT must be an integer/],
+    ["PORT out of range", { PORT: "70000" }, /PORT must be between/],
+    ["ROOM_GRACE_MS zero", { ROOM_GRACE_MS: "0" }, /ROOM_GRACE_MS must be between/],
+    ["ROOM_GRACE_MS non-numeric", { ROOM_GRACE_MS: "soon" }, /ROOM_GRACE_MS must be an integer/],
+    ["ROOM_GRACE_MS above timer max", { ROOM_GRACE_MS: "3000000000" }, /ROOM_GRACE_MS must be between/],
+    ["MAX_ROOMS zero", { MAX_ROOMS: "0" }, /MAX_ROOMS must be between/],
+    ["MAX_ROOMS float", { MAX_ROOMS: "1.5" }, /MAX_ROOMS must be an integer/],
+    [
+      "ROOM_CREATE_LIMIT_PER_MINUTE zero",
+      { ROOM_CREATE_LIMIT_PER_MINUTE: "0" },
+      /ROOM_CREATE_LIMIT_PER_MINUTE must be between/,
+    ],
+    ["ALLOWED_ORIGINS invalid URL", { ALLOWED_ORIGINS: "not a url" }, /is not a valid origin/],
+    [
+      "ALLOWED_ORIGINS with a path",
+      { ALLOWED_ORIGINS: "https://example.com/meeting" },
+      /must be an origin/,
+    ],
+    ["ALLOWED_ORIGINS only commas", { ALLOWED_ORIGINS: " , , " }, /ALLOWED_ORIGINS/],
+    ["STUN_URLS wrong scheme", { STUN_URLS: "http://stun.example.com" }, /STUN_URLS entry/],
+    ["STUN_URLS empty entries", { STUN_URLS: "," }, /STUN_URLS/],
+  ])("fails fast on invalid input: %s", (_label, env, pattern) => {
+    expect(() => loadConfig(env)).toThrow(ConfigError);
+    expect(() => loadConfig(env)).toThrow(pattern);
+  });
+});
+
+describe("toIceServers", () => {
+  it("returns only the STUN server when TURN is not configured", () => {
+    const servers = toIceServers({ stunUrls: ["stun:stun.example.com:3478"], turn: null });
+    expect(servers).toEqual([{ urls: ["stun:stun.example.com:3478"] }]);
+  });
+
+  it("includes TURN credentials when configured", () => {
+    const servers = toIceServers({
+      stunUrls: ["stun:stun.example.com:3478"],
+      turn: {
+        urls: ["turn:turn.example.com:3478", "turns:turn.example.com:5349"],
+        username: "alice",
+        credential: "s3cret",
+      },
+    });
+    expect(servers).toEqual([
+      { urls: ["stun:stun.example.com:3478"] },
+      {
+        urls: ["turn:turn.example.com:3478", "turns:turn.example.com:5349"],
+        username: "alice",
+        credential: "s3cret",
+      },
+    ]);
+  });
+
+  it("does not expose mutable internal arrays", () => {
+    const stunUrls = ["stun:stun.example.com:3478"];
+    const servers = toIceServers({ stunUrls, turn: null });
+    servers[0].urls.push("stun:evil.example.com");
+    expect(stunUrls).toEqual(["stun:stun.example.com:3478"]);
+  });
+});

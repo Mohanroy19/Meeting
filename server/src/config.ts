@@ -1,0 +1,172 @@
+export const DEFAULT_PORT = 3001;
+export const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
+export const DEFAULT_ROOM_GRACE_MS = 600_000;
+export const DEFAULT_MAX_ROOMS = 5000;
+export const DEFAULT_ROOM_CREATE_LIMIT_PER_MINUTE = 60;
+export const DEFAULT_STUN_URLS = ["stun:stun.l.google.com:19302"];
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000;
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+export interface TurnConfig {
+  urls: string[];
+  username: string;
+  credential: string;
+}
+
+export interface ServerConfig {
+  port: number;
+  allowedOrigins: string[];
+  roomGraceMs: number;
+  maxRooms: number;
+  roomCreateLimitPerMinute: number;
+  stunUrls: string[];
+  turn: TurnConfig | null;
+  /** Ping interval for dead signaling connections; injectable for tests. */
+  heartbeatIntervalMs: number;
+}
+
+export interface IceServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+const MAX_TIMER_MS = 2_147_483_647;
+
+type Env = Record<string, string | undefined>;
+
+function readValue(env: Env, name: string): string | undefined {
+  const raw = env[name];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function parseInteger(
+  env: Env,
+  name: string,
+  defaultValue: number,
+  min: number,
+  max: number,
+): number {
+  const raw = readValue(env, name);
+  if (raw === undefined) return defaultValue;
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`${name} must be an integer, got "${raw}"`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ConfigError(`${name} must be between ${min} and ${max}, got ${raw}`);
+  }
+  return value;
+}
+
+function parseList(env: Env, name: string, defaultValue: string[]): string[] {
+  const raw = readValue(env, name);
+  if (raw === undefined) return [...defaultValue];
+  const items = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (items.length === 0) {
+    throw new ConfigError(`${name} must contain at least one entry`);
+  }
+  return items;
+}
+
+function parseOrigins(env: Env): string[] {
+  const rawOrigins = parseList(env, "ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS);
+  const origins = new Set<string>();
+  for (const raw of rawOrigins) {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new ConfigError(`ALLOWED_ORIGINS entry "${raw}" is not a valid origin`);
+    }
+    if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+      throw new ConfigError(
+        `ALLOWED_ORIGINS entry "${raw}" must be an origin such as https://meeting.example.com`,
+      );
+    }
+    origins.add(url.origin);
+  }
+  return [...origins];
+}
+
+function parseStunUrls(env: Env): string[] {
+  const urls = parseList(env, "STUN_URLS", DEFAULT_STUN_URLS);
+  for (const url of urls) {
+    if (!/^stuns?:/i.test(url)) {
+      throw new ConfigError(`STUN_URLS entry "${url}" must start with stun: or stuns:`);
+    }
+  }
+  return urls;
+}
+
+function parseTurn(env: Env): TurnConfig | null {
+  const urls =
+    readValue(env, "TURN_URLS") === undefined
+      ? undefined
+      : parseList(env, "TURN_URLS", []);
+  const username = readValue(env, "TURN_USERNAME");
+  const credential = readValue(env, "TURN_CREDENTIAL");
+
+  if (urls === undefined && username === undefined && credential === undefined) {
+    return null;
+  }
+  if (urls === undefined || username === undefined || credential === undefined) {
+    throw new ConfigError(
+      "TURN is partially configured: set TURN_URLS, TURN_USERNAME and TURN_CREDENTIAL together",
+    );
+  }
+  for (const url of urls) {
+    if (!/^turns?:/i.test(url)) {
+      throw new ConfigError(`TURN_URLS entry "${url}" must start with turn: or turns:`);
+    }
+  }
+  return { urls, username, credential };
+}
+
+/**
+ * Parse and validate server configuration from environment variables.
+ * Throws ConfigError on the first invalid value so a misconfigured server
+ * fails at startup instead of at the first call.
+ */
+export function loadConfig(env: Env = process.env): ServerConfig {
+  return {
+    port: parseInteger(env, "PORT", DEFAULT_PORT, 0, 65_535),
+    allowedOrigins: parseOrigins(env),
+    roomGraceMs: parseInteger(env, "ROOM_GRACE_MS", DEFAULT_ROOM_GRACE_MS, 1, MAX_TIMER_MS),
+    maxRooms: parseInteger(env, "MAX_ROOMS", DEFAULT_MAX_ROOMS, 1, 1_000_000),
+    roomCreateLimitPerMinute: parseInteger(
+      env,
+      "ROOM_CREATE_LIMIT_PER_MINUTE",
+      DEFAULT_ROOM_CREATE_LIMIT_PER_MINUTE,
+      1,
+      100_000,
+    ),
+    stunUrls: parseStunUrls(env),
+    turn: parseTurn(env),
+    heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
+  };
+}
+
+/** Build the ICE server list handed to browsers; TURN is only included when configured. */
+export function toIceServers(config: Pick<ServerConfig, "stunUrls" | "turn">): IceServer[] {
+  const servers: IceServer[] = [{ urls: [...config.stunUrls] }];
+  if (config.turn) {
+    servers.push({
+      urls: [...config.turn.urls],
+      username: config.turn.username,
+      credential: config.turn.credential,
+    });
+  }
+  return servers;
+}

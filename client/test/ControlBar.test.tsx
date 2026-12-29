@@ -1,0 +1,113 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { ControlBar, type ControlBarProps } from "../src/components/ControlBar";
+
+function setup(overrides: Partial<ControlBarProps> = {}) {
+  const props: ControlBarProps = {
+    mediaState: { audioEnabled: true, videoEnabled: true },
+    hasAudio: true,
+    hasVideo: true,
+    onToggleAudio: vi.fn(),
+    onToggleVideo: vi.fn(),
+    onLeave: vi.fn(),
+    ...overrides,
+  };
+  const result = render(<ControlBar {...props} />);
+  return { ...result, props };
+}
+
+describe("ControlBar", () => {
+  it("renders an accessible control group with unpressed Mute and camera-off actions", () => {
+    setup();
+
+    expect(screen.getByRole("group", { name: "Call controls" })).toBeInTheDocument();
+    const mute = screen.getByRole("button", { name: "Mute microphone" });
+    expect(mute).toHaveAttribute("aria-pressed", "false");
+    expect(mute).toBeEnabled();
+    expect(mute).toHaveTextContent("Mute");
+
+    const camera = screen.getByRole("button", { name: "Turn off camera" });
+    expect(camera).toHaveAttribute("aria-pressed", "false");
+    expect(camera).toBeEnabled();
+    expect(camera).toHaveTextContent("Stop video");
+
+    expect(screen.getByRole("button", { name: "Leave" })).toBeEnabled();
+  });
+
+  it("calls the toggle and leave handlers", async () => {
+    const user = userEvent.setup();
+    const { props } = setup();
+
+    await user.click(screen.getByRole("button", { name: "Mute microphone" }));
+    await user.click(screen.getByRole("button", { name: "Turn off camera" }));
+    await user.click(screen.getByRole("button", { name: "Leave" }));
+
+    expect(props.onToggleAudio).toHaveBeenCalledTimes(1);
+    expect(props.onToggleVideo).toHaveBeenCalledTimes(1);
+    expect(props.onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("flips accessible names and aria-pressed when muted and camera off", () => {
+    setup({ mediaState: { audioEnabled: false, videoEnabled: false } });
+
+    const unmute = screen.getByRole("button", { name: "Unmute microphone" });
+    expect(unmute).toHaveAttribute("aria-pressed", "true");
+    expect(unmute).toHaveClass("control-btn--off");
+    expect(screen.queryByRole("button", { name: "Mute microphone" })).not.toBeInTheDocument();
+    expect(unmute).toHaveTextContent("Unmute");
+
+    const camera = screen.getByRole("button", { name: "Turn on camera" });
+    expect(camera).toHaveAttribute("aria-pressed", "true");
+    expect(camera).toHaveClass("control-btn--off");
+    expect(screen.queryByRole("button", { name: "Turn off camera" })).not.toBeInTheDocument();
+    expect(camera).toHaveTextContent("Start video");
+  });
+
+  it("supports independent audio and video states", () => {
+    setup({ mediaState: { audioEnabled: false, videoEnabled: true } });
+    expect(screen.getByRole("button", { name: "Unmute microphone" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Turn off camera" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("disables toggles for devices that were not acquired", async () => {
+    const user = userEvent.setup();
+    const { props } = setup({
+      mediaState: { audioEnabled: false, videoEnabled: false },
+      hasAudio: false,
+      hasVideo: false,
+    });
+
+    const audio = screen.getByRole("button", { name: "Unmute microphone" });
+    const video = screen.getByRole("button", { name: "Turn on camera" });
+    expect(audio).toBeDisabled();
+    expect(audio).toHaveAttribute("aria-pressed", "true");
+    expect(video).toBeDisabled();
+    expect(video).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(audio);
+    await user.click(video);
+    expect(props.onToggleAudio).not.toHaveBeenCalled();
+    expect(props.onToggleVideo).not.toHaveBeenCalled();
+
+    // Leave always stays available.
+    await user.click(screen.getByRole("button", { name: "Leave" }));
+    expect(props.onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables only the missing device", () => {
+    setup({
+      mediaState: { audioEnabled: true, videoEnabled: false },
+      hasAudio: true,
+      hasVideo: false,
+    });
+    expect(screen.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeDisabled();
+  });
+});
