@@ -10,6 +10,7 @@
     "build": "npm --prefix server run build && npm --prefix client run build",
     "test": "npm --prefix server test && npm --prefix client test",
     "e2e": "npm --prefix e2e test",
+    "smoke:api": "node scripts/smoke-api.mjs",
     "install:all": "npm install && npm --prefix server install && npm --prefix client install && npm --prefix e2e install"
   },
   "devDependencies": {

@@ -40,3 +40,29 @@ describe("Vercel SPA rewrites", () => {
     expect(config.outputDirectory).toBe("client/dist");
   });
 });
+
+/**
+ * Same-origin `/api/*` on Vercel is served by a catch-all proxy function
+ * (repo-root and client-root deployments) that forwards to the deployed
+ * signaling server named by `SIGNALING_SERVER_URL`, so `POST /api/rooms`
+ * returns backend JSON instead of the static host's HTML 404.
+ */
+describe("Vercel API proxy functions", () => {
+  it.each([
+    ["root api/[...path].ts", "../api/[...path].ts"],
+    ["client api/[...path].ts", "api/[...path].ts"],
+  ])("%s proxies /api/* to SIGNALING_SERVER_URL", (_label, path) => {
+    const source = readFileSync(resolve(process.cwd(), path), "utf8");
+    expect(source).toContain("SIGNALING_SERVER_URL");
+    expect(source).toContain("fetch(");
+    // Misconfiguration must surface as JSON, never fall through to HTML.
+    expect(source).toContain("api-proxy-not-configured");
+    expect(source).toContain("api-proxy-unreachable");
+  });
+
+  it("keeps both proxy copies in sync", () => {
+    const root = readFileSync(resolve(process.cwd(), "../api/[...path].ts"), "utf8");
+    const client = readFileSync(resolve(process.cwd(), "api/[...path].ts"), "utf8");
+    expect(client).toBe(root);
+  });
+});

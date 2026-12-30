@@ -18,6 +18,24 @@ export function getServerUrl(raw: string | undefined = import.meta.env.VITE_SERV
   return value === "" ? "" : value.replace(/\/+$/, "");
 }
 
+/**
+ * Server origin for the WebSocket endpoint specifically.
+ *
+ * On Vercel, REST stays same-origin (the `/api` proxy function forwards to
+ * the signaling server), but WebSocket upgrades cannot go through that
+ * function, so production builds set `VITE_WS_SERVER_URL` to the deployed
+ * signaling server while leaving `VITE_SERVER_URL` empty. When unset, the
+ * WS origin falls back to `VITE_SERVER_URL` (previous behavior).
+ */
+export function getWsServerUrl(
+  rawWs: string | undefined = import.meta.env.VITE_WS_SERVER_URL,
+  rawApi: string | undefined = import.meta.env.VITE_SERVER_URL,
+): string {
+  const ws = (rawWs ?? "").trim();
+  if (ws !== "") return ws.replace(/\/+$/, "");
+  return getServerUrl(rawApi);
+}
+
 /** Display name for the app, falling back to a neutral default. */
 export function getAppName(raw: string | undefined = import.meta.env.VITE_APP_NAME): string {
   const value = (raw ?? "").trim();
@@ -37,7 +55,7 @@ export function apiUrl(path: string, serverUrl: string = getServerUrl()): string
  * uses the `/ws` path.
  */
 export function wsUrl(
-  serverUrl: string = getServerUrl(),
+  serverUrl: string = getWsServerUrl(),
   location: LocationLike = window.location,
 ): string {
   if (serverUrl === "") {

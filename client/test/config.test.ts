@@ -4,6 +4,7 @@ import {
   apiUrl,
   getAppName,
   getServerUrl,
+  getWsServerUrl,
   wsUrl,
   type LocationLike,
 } from "../src/lib/config";
@@ -96,5 +97,24 @@ describe("wsUrl", () => {
   it("defaults to the configured server URL and window.location", () => {
     vi.stubEnv("VITE_SERVER_URL", "https://signal.example.com/");
     expect(wsUrl()).toBe("wss://signal.example.com/ws");
+  });
+
+  it("prefers VITE_WS_SERVER_URL over VITE_SERVER_URL (Vercel split-origin setup)", () => {
+    vi.stubEnv("VITE_SERVER_URL", "");
+    vi.stubEnv("VITE_WS_SERVER_URL", "https://signal.example.com/");
+    expect(getWsServerUrl()).toBe("https://signal.example.com");
+    expect(wsUrl()).toBe("wss://signal.example.com/ws");
+    // REST stays same-origin so the /api proxy function handles it.
+    expect(apiUrl("/api/rooms")).toBe("/api/rooms");
+  });
+
+  it("falls back to VITE_SERVER_URL when no WS-specific URL is set", () => {
+    vi.stubEnv("VITE_WS_SERVER_URL", "");
+    vi.stubEnv("VITE_SERVER_URL", "https://signal.example.com");
+    expect(getWsServerUrl()).toBe("https://signal.example.com");
+    expect(getWsServerUrl("", "https://signal.example.com/")).toBe("https://signal.example.com");
+    expect(getWsServerUrl("https://ws.example.com/", "https://api.example.com")).toBe(
+      "https://ws.example.com",
+    );
   });
 });
