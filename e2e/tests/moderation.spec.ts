@@ -112,7 +112,7 @@ test.describe("host moderation: microphone", () => {
 });
 
 test.describe("host moderation: camera", () => {
-  test("force camera-off locks the guest; ask accept restores video and dismiss keeps it off", async ({
+  test("force camera-off turns the guest camera off without locking it; ask accept restores video and dismiss keeps it off until the guest turns it on", async ({
     page: host,
     openParticipant,
   }) => {
@@ -127,8 +127,9 @@ test.describe("host moderation: camera", () => {
       .click();
 
     await expect(noticeBanner(guest)).toContainText(`${HOST_NAME} turned off your camera`);
-    await expect(guest.getByRole("button", { name: "Turn on camera", exact: true })).toBeDisabled();
-    await expect(guest.getByTestId("control-locks")).toContainText("Camera turned off by host");
+    // Not locked: only the guest turns their camera back on, whenever they choose.
+    await expect(guest.getByRole("button", { name: "Turn on camera", exact: true })).toBeEnabled();
+    await expect(guest.getByTestId("control-locks")).toHaveCount(0);
     await expect(localTile(guest).getByTestId("camera-off-placeholder")).toBeVisible();
     await expect(graceTileOnHost.getByTestId("camera-off-placeholder")).toBeVisible();
     await expect(graceTileOnHost.locator("video")).toHaveCount(0);
@@ -155,7 +156,7 @@ test.describe("host moderation: camera", () => {
       .getByRole("button", { name: `Turn off ${GUEST_NAME}'s camera`, exact: true })
       .click();
     await expect(graceTileOnHost.getByTestId("camera-off-placeholder")).toBeVisible();
-    await expect(guest.getByRole("button", { name: "Turn on camera", exact: true })).toBeDisabled();
+    await expect(guest.getByRole("button", { name: "Turn on camera", exact: true })).toBeEnabled();
 
     await graceRow
       .getByRole("button", { name: `Ask ${GUEST_NAME} to turn on camera`, exact: true })

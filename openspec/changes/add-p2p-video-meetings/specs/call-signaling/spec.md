@@ -107,7 +107,7 @@ The server SHALL relay `offer`, `answer`, and `restart-request` to the admitted 
 - **THEN** the server treats the target as absent for that room and never delivers the message across rooms
 
 ### Requirement: Media state and moderator device locks
-`media-state` SHALL update stored microphone and camera flags and broadcast `room-state`, except that a locked device MUST stay disabled. Force-mute and camera-off commands SHALL disable the target, set the matching lock, broadcast state, and send a `moderation` event. Ask commands SHALL clear the lock and send a targeted prompt without enabling the device.
+`media-state` SHALL update stored flags and broadcast `room-state`, except that a locked microphone MUST stay disabled. Force-mute SHALL disable the target and set the microphone lock; camera-off SHALL disable video without locking it (only the target re-enables their camera). Both SHALL broadcast state and send a `moderation` event. Ask commands SHALL prompt without enabling the device.
 
 #### Scenario: Media toggle is reflected in room state
 - **WHEN** an admitted participant reports camera disabled

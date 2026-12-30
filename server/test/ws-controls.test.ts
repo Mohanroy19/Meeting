@@ -143,26 +143,28 @@ describe("device moderation: mute, unmute, camera off, camera on", () => {
     expect(hostId).not.toBe(guest.id);
   });
 
-  it("turns a guest's camera off, refuses re-enable while locked, and ask-camera-on clears the lock without enabling", async () => {
+  it("turns a guest's camera off without locking it: the guest can re-enable it themselves, and ask-camera-on prompts without enabling", async () => {
     const { roomId, host, hostId, cohost, guest } = await createModeratedRoom();
     void hostId;
 
     host.send({ type: "participant-camera-off", participantId: guest.id });
     const guestState = await guest.client.waitFor(
       "room-state",
-      (m) => entry(m, guest.id)?.videoLocked === true,
+      (m) => entry(m, guest.id)?.mediaState.videoEnabled === false,
     );
     expect(entry(guestState, guest.id)?.mediaState).toEqual({
       audioEnabled: true,
       videoEnabled: false,
     });
+    // A forced camera-off is not a lock.
+    expect(entry(guestState, guest.id)?.videoLocked).toBe(false);
     await host.waitFor(
       "room-state",
-      (m) => entry(m, guest.id)?.videoLocked === true,
+      (m) => entry(m, guest.id)?.mediaState.videoEnabled === false,
     );
     await cohost.client.waitFor(
       "room-state",
-      (m) => entry(m, guest.id)?.videoLocked === true,
+      (m) => entry(m, guest.id)?.mediaState.videoEnabled === false,
     );
     expect(await guest.client.waitFor("moderation")).toEqual({
       type: "moderation",
@@ -171,24 +173,27 @@ describe("device moderation: mute, unmute, camera off, camera on", () => {
       message: "Ada turned off your camera",
     });
 
+    // Only the participant turns their own camera back on — no ask needed.
     guest.client.send({ type: "media-state", audioEnabled: true, videoEnabled: true });
-    const refused = await cohost.client.waitFor(
+    const enabled = await cohost.client.waitFor(
       "room-state",
-      (m) => entry(m, guest.id)?.mediaState.audioEnabled === true,
+      (m) => entry(m, guest.id)?.mediaState.videoEnabled === true,
     );
-    expect(entry(refused, guest.id)?.mediaState).toEqual({
-      audioEnabled: true,
-      videoEnabled: false,
-    });
-    expect(entry(refused, guest.id)?.videoLocked).toBe(true);
-    expect(refused.participants.find((p) => p.id === guest.id)?.mediaState.videoEnabled).toBe(false);
+    expect(entry(enabled, guest.id)?.videoLocked).toBe(false);
 
+    // ask-camera-on sends a prompt but never enables the camera itself.
+    host.send({ type: "participant-camera-off", participantId: guest.id });
+    await guest.client.waitFor(
+      "room-state",
+      (m) => entry(m, guest.id)?.mediaState.videoEnabled === false,
+    );
+    await guest.client.waitFor("moderation");
     host.send({ type: "participant-ask-camera-on", participantId: guest.id });
-    const unlocked = await guest.client.waitFor(
+    const asked = await guest.client.waitFor(
       "room-state",
       (m) => entry(m, guest.id)?.videoLocked === false,
     );
-    expect(entry(unlocked, guest.id)?.mediaState.videoEnabled).toBe(false);
+    expect(entry(asked, guest.id)?.mediaState.videoEnabled).toBe(false);
     expect(await guest.client.waitFor("moderation")).toEqual({
       type: "moderation",
       action: "ask-camera-on",
@@ -198,11 +203,11 @@ describe("device moderation: mute, unmute, camera off, camera on", () => {
     await host.waitFor("room-state", (m) => entry(m, guest.id)?.videoLocked === false);
 
     guest.client.send({ type: "media-state", audioEnabled: true, videoEnabled: true });
-    const enabled = await host.waitFor(
+    const enabledAgain = await host.waitFor(
       "room-state",
       (m) => entry(m, guest.id)?.mediaState.videoEnabled === true,
     );
-    expect(entry(enabled, guest.id)?.videoLocked).toBe(false);
+    expect(entry(enabledAgain, guest.id)?.videoLocked).toBe(false);
     void roomId;
   });
 
@@ -400,7 +405,12 @@ describe("co-host assignment and permission matrix", () => {
       message: "Ada muted you",
     });
     host.send({ type: "participant-camera-off", participantId: c2.id });
-    await c2.client.waitFor("room-state", (m) => entry(m, c2.id)?.videoLocked === true);
+    await c2.client.waitFor(
+      "room-state",
+      (m) =>
+        entry(m, c2.id)?.mediaState.videoEnabled === false &&
+        entry(m, c2.id)?.videoLocked === false,
+    );
     host.send({ type: "participant-chat-block", participantId: c1.id, blocked: true });
     await c1.client.waitFor("room-state", (m) => entry(m, c1.id)?.chatBlocked === true);
 

@@ -215,7 +215,10 @@ function ParticipantRow({
     }
   }
 
-  if (videoLocked) {
+  // A forced camera-off is not a lock: the participant may turn their camera
+  // back on themselves at any time, so the moderator action becomes "ask"
+  // (a prompt only they can accept) whenever their camera is off.
+  if (videoLocked || !participant.mediaState.videoEnabled) {
     if (allow("ask-camera-on")) {
       buttons.push({
         key: "ask-camera-on",

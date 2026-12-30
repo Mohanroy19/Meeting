@@ -81,7 +81,7 @@ interface Participant {
   role: Role;
   mediaState: MediaState;     // authoritative snapped state
   audioLocked: boolean;       // forced mute active until ask-unmute
-  videoLocked: boolean;       // forced camera-off active until ask-camera-on
+  videoLocked: boolean;       // retained for compatibility; forced camera-off does not lock
   chatBlocked: boolean;
   alive: boolean;
 }
@@ -165,8 +165,8 @@ Endpoint: `/ws` on the same HTTP server. One JSON object per WebSocket text fram
 | `chat` | `text` | 1..2000 chars after trimming; requires chat enabled and sender not blocked |
 | `participant-mute` | `participantId` | Moderator command: force audio off + lock |
 | `participant-ask-unmute` | `participantId` | Moderator command: clear audio lock + prompt target |
-| `participant-camera-off` | `participantId` | Moderator command: force video off + lock |
-| `participant-ask-camera-on` | `participantId` | Moderator command: clear video lock + prompt target |
+| `participant-camera-off` | `participantId` | Moderator command: force video off (no lock; only the target can re-enable) |
+| `participant-ask-camera-on` | `participantId` | Moderator command: prompt target to turn camera on (never enables it for them) |
 | `mute-all` | — | Host only: mute + lock every other admitted participant, including co-hosts; host unaffected |
 | `set-cohost` | `participantId`, `enabled` | Host only: grant/revoke co-host for any admitted non-self target |
 | `participant-chat-block` | `participantId`, `blocked` | Moderator command: block/unblock target chat |
@@ -212,7 +212,7 @@ type ChatMessage = { id: string; from: string; name: string; text: string; sentA
 - **Join failures:** send `error` with `room-not-found` / `room-full` / `invalid-name` / `room-locked`, then close with app close code `4001` / `4002` / `4003` / `4004`.
 - **Waiters:** after `waiting`, a connection may only send `leave`; any other valid message gets `not-joined`. Waiters are pinged/heartbeat-tracked; an abrupt close removes them from the waiting list and refreshes moderator state. Admission sends `joined` on the same socket and notifies existing participants through `room-state`. Rejection sends `removed { reason: "waiting-rejected" }` then closes with `4005`.
 - **Signaling relay:** `offer`, `answer`, `ice-candidate`, and `restart-request` require an admitted sender and target `to` that is another admitted participant in the same room. Session description/restart to an unknown target → `error` code `participant-not-found`; ICE candidate to an unknown target is dropped silently. Relayed messages carry `from` (never cross rooms).
-- **Media state and locks:** when `audioLocked` is true, a `media-state` requesting `audioEnabled: true` does not re-enable audio (server keeps it `false`); same for `videoLocked` and video. Moderator force-mute/camera-off set the lock and authoritative `mediaState` false, broadcast `room-state`, and send a targeted `moderation` event so the target disables its track. `ask-unmute` / `ask-camera-on` clear the lock, broadcast `room-state`, and send a targeted `moderation` prompt; they never enable the device on the target's behalf.
+- **Media state and locks:** when `audioLocked` is true, a `media-state` requesting `audioEnabled: true` does not re-enable audio (server keeps it `false`). The camera is never locked by a moderator: camera-off sets authoritative `mediaState` false but the target may re-enable it themselves at any time, and `videoLocked` is not set by forced camera-off. Moderator force-mute/camera-off set authoritative `mediaState` false (force-mute also sets the audio lock), broadcast `room-state`, and send a targeted `moderation` event so the target disables its track. `ask-unmute` / `ask-camera-on` clear any lock, broadcast `room-state`, and send a targeted `moderation` prompt; they never enable the device on the target's behalf.
 - **Chat:** broadcast to every admitted participant including the sender; blocked participants remain able to read messages but cannot send. Rejected with `error` code `chat-disabled` (global setting off) or `chat-blocked` (sender blocked); empty/over-long text is `invalid-message`. Chat is not stored for later joiners.
 - **Permission checks (server-side):** every moderation command is validated against the actor's server-side role and target before any state change:
   - Host may moderate any admitted participant except themselves (including co-hosts). Host alone may `set-cohost`, `mute-all`, and `end-meeting`.
@@ -272,7 +272,7 @@ RoomPage
 **Moderation handling in CallSession:**
 - `moderation` `mute` → disable local audio track immediately, update local `mediaState`; server room-state keeps it false. `camera-off` → disable local video track similarly. Show notice naming the moderator.
 - `moderation` `ask-unmute` / `ask-camera-on` → set `prompt`; `acceptPrompt()` enables the matching local track (if acquired), sends `media-state`, clears prompt; `dismissPrompt()` clears it. The server has already cleared the lock, so the participant may also use their own toggle afterwards.
-- Local toggle buttons are disabled while `audioLocked` / `videoLocked` (or no track), with a visible notice ("Muted by host", "Camera turned off by host").
+- Local toggle buttons are disabled while `audioLocked` (or no track), with a visible notice ("Muted by host" for a locked microphone; a forced camera-off shows a notice but no lock).
 - Server `room-state` is authoritative for roles/settings/participants; client recomputes permissions and UI from `self.role` and target roles. All actions send a command; the server validates and returns `error` (shown as a transient notice/banner) on failure.
 - `removed` message → `finishEnded(reason, message)` with reasons `kicked` / `meeting-ended` / `waiting-rejected`; socket close afterward is ignored because the session is already finished. The host's `endedMessage` for `meeting-ended` with `byId === self.id` reads as ending it themselves.
 - `waiting` message → phase `waiting-approval`; `leave()` from that phase still sends `leave` and closes with `1000`.
@@ -325,7 +325,7 @@ RoomPage
   - multi-participant admission (three or more with default unlimited config); optional cap `room-full`; `room-locked`; host token host role; guest role participant; promotion when a guest joins an empty room;
   - waiting room: `waiting` reply, moderator waiting list, non-moderators receive no waiting list, admit (existing participants get room-state, newcomer joins media), reject (removed + 4005), waiting-room disabled auto-admits all waiters in arrival order regardless of lock (or rejects overflow with `room-full` when optional cap is full), waiter leave/abrupt close cleanup, expired room notifies waiters;
   - targeted offer/answer/ICE/restart-request routing between mesh peers, unknown target errors/drops, no cross-room leakage, room-state broadcasts on media-state;
-  - moderation permissions: host can mute/ask-unmute/camera-off/ask-camera-on/kick/block-chat co-host and participants; co-host can only moderate regular participants; co-host/host/participant forbidden commands → `permission-denied`; host-only `set-cohost`, `mute-all`, `end-meeting`; locks prevent target re-enabling audio/video; ask clears lock; mute-all mutes all non-host; co-host grant/revoke reflected in room-state; kick removes + 4006; end-meeting removes room + 4007 to everyone + later join not found; host leave promotes co-host/participant; original host token reclaims host;
+  - moderation permissions: host can mute/ask-unmute/camera-off/ask-camera-on/kick/block-chat co-host and participants; co-host can only moderate regular participants; co-host/host/participant forbidden commands → `permission-denied`; host-only `set-cohost`, `mute-all`, `end-meeting`; the audio lock prevents target re-enabling audio until ask clears it; camera-off does not lock video (only the target can re-enable their own camera); mute-all mutes all non-host; co-host grant/revoke reflected in room-state; kick removes + 4006; end-meeting removes room + 4007 to everyone + later join not found; host leave promotes co-host/participant; original host token reclaims host;
   - chat: broadcast to all admitted including sender, disabled → `chat-disabled`, blocked → `chat-blocked`, unblock works, empty/overlong → invalid-message, no history for late joiner;
   - existing validation, origin, heartbeat, malformed/oversized tests updated for new protocol.
 - **Client unit tests (Vitest + Testing Library):** protocol parser for every new message/role/error; host-token storage helpers; `CallSession` mesh sync (multiple PeerLinks, initiator rule based on IDs, per-peer streams/statuses, removal, retry all), moderation event handling (forced mute/camera-off disables tracks, asks set prompt, accept enables + sends media-state), chat send/receive, waiting phase, removed/ended reasons, room-state settings/roles; permissions helper matrix; component tests for ParticipantList actions visibility, MeetingSettings toggles, WaitingList, ChatPanel states, WaitingApproval, moderation prompt, EndedScreen reasons, CallView multi-tile; RoomPage integration for waiting-approval, locked/full/ended reasons, host-token join.

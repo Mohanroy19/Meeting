@@ -83,19 +83,19 @@ A host or co-host SHALL be able to force-mute an authorized target, setting audi
 - **THEN** the prompt closes, their audio stays disabled, and their now-unlocked microphone toggle can still be used later
 
 ### Requirement: Turn off a participant's camera and ask to turn it on
-A host or co-host SHALL be able to turn off an authorized target's camera, setting video disabled and locked, broadcasting state, and sending a moderation event naming the moderator. While locked, the target's video track and toggle MUST stay off and the server MUST reject re-enabling. Ask-to-turn-camera-on SHALL clear the lock and send a prompt naming the moderator without enabling video; the target MAY accept to enable an acquired track or dismiss, after which the unlocked toggle SHALL work.
+A host or co-host SHALL be able to turn off an authorized target's camera (video disabled, **not locked**), broadcasting state and sending a moderation event naming the moderator. Only the target MAY re-enable their camera, at any time; a moderator MUST never enable another participant's camera. Ask-to-turn-camera-on SHALL prompt naming the moderator without enabling video.
 
 #### Scenario: Moderator turns off a participant's camera
 - **WHEN** a host or co-host turns off an authorized target's camera
-- **THEN** the target's stored video becomes disabled and video-locked, the target's local video track is disabled, camera-off placeholders appear for that target on every screen, and the target sees a notice naming the moderator
+- **THEN** the target's stored video becomes disabled (not locked), the target's local video track is disabled, camera-off placeholders appear for that target on every screen, and the target sees a notice naming the moderator
 
-#### Scenario: Locked participant cannot turn their camera back on
-- **WHEN** a video-locked participant tries to enable their camera using their own control or by sending media-state with video enabled true
-- **THEN** outgoing video stays off, the server keeps video disabled, and the camera toggle remains disabled
+#### Scenario: Participant turns their own camera back on after a moderator turned it off
+- **WHEN** a participant whose camera was turned off by a moderator enables their camera using their own control or by sending media-state with video enabled true
+- **THEN** their video is re-enabled to everyone, without needing an ask prompt first — only that user can turn their camera on
 
 #### Scenario: Moderator asks for the camera to be turned on
 - **WHEN** an authorized moderator asks a camera-off target to turn their camera on
-- **THEN** the video lock is cleared in room state, the target receives a prompt naming the moderator, and the target's video remains off until the target accepts or enables it themselves
+- **THEN** the target receives a prompt naming the moderator, and the target's video remains off until the target accepts or enables it themselves
 
 #### Scenario: Target accepts the ask-to-turn-camera-on prompt
 - **WHEN** a camera-off target with an acquired video track accepts the prompt

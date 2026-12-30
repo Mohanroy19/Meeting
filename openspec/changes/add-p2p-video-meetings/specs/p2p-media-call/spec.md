@@ -90,7 +90,7 @@ The call view SHALL render a responsive tile for the local participant and every
 - **THEN** tiles, controls, and panels fit without horizontal scrolling and remain keyboard reachable
 
 ### Requirement: Microphone and camera toggles with moderator locks
-Each participant SHALL toggle microphone and camera independently without dropping peer connections unless locked by a moderator, with accessible controls disabled when no track exists. A moderator force-off SHALL disable the local track immediately, show a notice naming them, and keep that toggle disabled until unlock. Ask prompts SHALL offer accept and dismiss; accepting SHALL enable an acquired track and signal state; dismissing SHALL only close. After unlock the toggle SHALL work.
+Each participant SHALL toggle microphone and camera independently without dropping peer connections, with accessible controls disabled when no track exists. A moderator force-mute SHALL disable the local track, show a notice naming them, and keep the microphone toggle disabled until unlock; a moderator camera-off SHALL disable video with a notice but NOT lock the toggle — only that participant can turn their camera back on. Ask prompts SHALL offer accept and dismiss.
 
 #### Scenario: Microphone is muted and unmuted by the participant
 - **WHEN** an unlocked participant turns their microphone off during a call

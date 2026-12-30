@@ -916,17 +916,20 @@ describe("RoomRegistry: media state, locks, chat, and roles", () => {
     expect(registry.askUnmute(room.id, "nobody")).toBeNull();
   });
 
-  it("turns the camera off and locks video, refuses re-enable, and clears the lock on ask-camera-on", () => {
+  it("turns the camera off without locking it, so the participant can turn it back on themselves", () => {
     const { registry, room, guest } = roomWithHostAndGuest();
 
     expect(registry.forceCameraOff(room.id, guest.id)).toBe(guest);
-    expect(guest.videoLocked).toBe(true);
+    expect(guest.videoLocked).toBe(false);
     expect(guest.mediaState).toEqual({ audioEnabled: true, videoEnabled: false });
 
+    // No lock: the participant re-enables their own camera immediately.
     registry.updateMediaState(room.id, guest.id, { audioEnabled: true, videoEnabled: true });
-    expect(guest.mediaState).toEqual({ audioEnabled: true, videoEnabled: false });
-    expect(guest.videoLocked).toBe(true);
+    expect(guest.mediaState).toEqual({ audioEnabled: true, videoEnabled: true });
+    expect(guest.videoLocked).toBe(false);
 
+    // ask-camera-on never enables the camera on the target's behalf.
+    expect(registry.forceCameraOff(room.id, guest.id)).toBe(guest);
     expect(registry.askCameraOn(room.id, guest.id)).toBe(guest);
     expect(guest.videoLocked).toBe(false);
     expect(guest.mediaState).toEqual({ audioEnabled: true, videoEnabled: false });

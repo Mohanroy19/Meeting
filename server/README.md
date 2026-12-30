@@ -128,8 +128,8 @@ Exactly one host exists whenever a room has at least one admitted participant. W
 | `chat` | `text` | Admitted, chat enabled, not blocked | 1–2000 characters after trimming (Unicode code points). Broadcast to all admitted participants including the sender. |
 | `participant-mute` | `participantId` | Host / co-host (per target rules) | Forces audio off and sets `audioLocked`: target must stay muted until `participant-ask-unmute`. |
 | `participant-ask-unmute` | `participantId` | Host / co-host (per target rules) | Clears `audioLocked` and sends the target an `ask-unmute` prompt; never enables audio on the target's behalf. |
-| `participant-camera-off` | `participantId` | Host / co-host (per target rules) | Forces video off and sets `videoLocked`. |
-| `participant-ask-camera-on` | `participantId` | Host / co-host (per target rules) | Clears `videoLocked` and sends the target an `ask-camera-on` prompt. |
+| `participant-camera-off` | `participantId` | Host / co-host (per target rules) | Forces video off **without locking it** (`videoLocked` stays `false`): only the target can turn their camera back on, at any time, with their own toggle. |
+| `participant-ask-camera-on` | `participantId` | Host / co-host (per target rules) | Sends the target an `ask-camera-on` prompt; never enables the camera on the target's behalf. |
 | `mute-all` | — | Host only | Force-mutes and locks every other admitted participant, including co-hosts; the host is unaffected. |
 | `set-cohost` | `participantId`, `enabled` | Host only | Grants/revokes co-host for any admitted non-self target. Self, unknown, or host target → `participant-not-found`. |
 | `participant-chat-block` | `participantId`, `blocked` | Host / co-host (per target rules) | Blocks/unblocks the target's chat. Blocked users still receive messages (read-only). Persists across global chat toggles and role changes while in the room; resets on leave/kick. |

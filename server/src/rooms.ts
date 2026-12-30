@@ -409,11 +409,15 @@ export class RoomRegistry {
     return participant;
   }
 
-  /** Force camera off and lock a participant's camera. */
+  /**
+   * Force a participant's camera off without locking it: only the participant
+   * themselves may turn their camera back on, via their own toggle (or by
+   * accepting an ask-camera-on prompt), at any time.
+   */
   forceCameraOff(roomId: string, participantId: string): Participant | null {
     const participant = this.getParticipant(roomId, participantId);
     if (!participant) return null;
-    participant.videoLocked = true;
+    participant.videoLocked = false;
     participant.mediaState = { ...participant.mediaState, videoEnabled: false };
     return participant;
   }
