@@ -133,4 +133,11 @@ describe("room link helpers", () => {
     );
     expect(roomShareUrl(ROOM_ID)).toBe(`${window.location.origin}/room/${ROOM_ID}`);
   });
+
+  it("builds the share link from a non-default deployed origin (no localhost)", () => {
+    const deployed = roomShareUrl(ROOM_ID, "https://meeting.example.com:8443");
+    expect(deployed).toBe(`https://meeting.example.com:8443/room/${ROOM_ID}`);
+    expect(deployed).not.toContain("localhost");
+    expect(deployed.endsWith(`/room/${ROOM_ID}`)).toBe(true);
+  });
 });
