@@ -78,6 +78,7 @@ await step("GET /api/rooms/<unknown> returns JSON 404", async () => {
 
 if (failures > 0) {
   console.error(`\n${failures} smoke step(s) failed against ${baseUrl}`);
-  process.exit(1);
+  // Let in-flight fetch sockets drain instead of hard-exiting mid-cleanup.
+  process.exitCode = 1;
 }
 console.log(`\nAll smoke steps passed against ${baseUrl} (room ${roomId})`);

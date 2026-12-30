@@ -65,4 +65,15 @@ describe("Vercel API proxy functions", () => {
     const client = readFileSync(resolve(process.cwd(), "api/[...path].ts"), "utf8");
     expect(client).toBe(root);
   });
+
+  // The catch-all above only matches one segment on non-Next Vercel projects
+  // (verified against a live deployment), so GET /api/rooms/:roomId needs its
+  // own dynamic route in both deployment roots.
+  it.each([
+    ["root api/rooms/[id].ts", "../api/rooms/[id].ts"],
+    ["client api/rooms/[id].ts", "api/rooms/[id].ts"],
+  ])("%s re-exports the shared proxy handler for nested room lookups", (_label, path) => {
+    const source = readFileSync(resolve(process.cwd(), path), "utf8");
+    expect(source).toContain('export { default } from "../[...path].ts"');
+  });
 });
