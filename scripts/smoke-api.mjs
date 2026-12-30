@@ -80,5 +80,6 @@ if (failures > 0) {
   console.error(`\n${failures} smoke step(s) failed against ${baseUrl}`);
   // Let in-flight fetch sockets drain instead of hard-exiting mid-cleanup.
   process.exitCode = 1;
+} else {
+  console.log(`\nAll smoke steps passed against ${baseUrl} (room ${roomId})`);
 }
-console.log(`\nAll smoke steps passed against ${baseUrl} (room ${roomId})`);
