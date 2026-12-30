@@ -20,7 +20,7 @@ const COPY: Record<EndedReason, { eyebrow: string; title: string; body: string }
   "connection-lost": {
     eyebrow: "Disconnected",
     title: "Connection lost",
-    body: "The connection to the meeting was lost and your camera and microphone were released. Rejoin to get back in, or head home.",
+    body: "The connection to the meeting was lost and your camera and microphone were released — the signaling server may be unreachable. Check your connection, then Rejoin to try again, or head home.",
   },
   kicked: {
     eyebrow: "Removed",

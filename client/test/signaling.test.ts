@@ -292,19 +292,85 @@ describe("SignalingClient: close semantics", () => {
     expect(closes).toHaveLength(1);
   });
 
-  it("discards queued messages when the socket closes before opening", () => {
-    const { client, socket, closes } = setup({ url: "ws://test/ws" });
-    expect(client.send(JOIN)).toBe(true);
+  it("retries with bounded backoff when the socket closes before opening, then reports once and discards the queue", () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket, closes } = setup({ url: "ws://test/ws" });
+      expect(client.send(JOIN)).toBe(true);
 
-    socket.simulateClose(1006, "");
+      socket.simulateClose(1006, "");
+      // No immediate close report and no new socket yet: backoff is pending.
+      expect(closes).toEqual([]);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      // Sends during the backoff window are queued, not dropped.
+      expect(client.send(MEDIA_STATE)).toBe(true);
 
-    expect(closes).toEqual([{ code: 1006, reason: "", expected: false }]);
-    expect(socket.sent).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      FakeWebSocket.instances[1].simulateClose(1006, "");
+      expect(closes).toEqual([]);
 
-    // A late open event cannot flush the discarded queue.
-    socket.simulateOpen();
-    expect(socket.sent).toEqual([]);
-    expect(client.send(OFFER)).toBe(false);
+      vi.advanceTimersByTime(2000);
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      FakeWebSocket.instances[2].simulateClose(1006, "");
+
+      vi.advanceTimersByTime(4000);
+      expect(FakeWebSocket.instances).toHaveLength(4);
+      FakeWebSocket.instances[3].simulateClose(1006, "still down");
+
+      // Retries exhausted: reported exactly once, queue discarded.
+      expect(closes).toEqual([{ code: 1006, reason: "still down", expected: false }]);
+      for (const instance of FakeWebSocket.instances) {
+        expect(instance.sent).toEqual([]);
+      }
+      expect(client.send(OFFER)).toBe(false);
+
+      // A late open event on an old socket cannot flush anything.
+      socket.simulateOpen();
+      expect(socket.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes the queued join on a successful retry before first open", () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket, closes } = setup({ url: "ws://test/ws" });
+      expect(client.send(JOIN)).toBe(true);
+
+      socket.simulateClose(1006, "");
+      vi.advanceTimersByTime(1000);
+      const retrySocket = FakeWebSocket.instances[1];
+      retrySocket.simulateOpen();
+
+      expect(retrySocket.sent).toEqual([JSON.stringify(JOIN)]);
+      expect(closes).toEqual([]);
+      expect(client.send(MEDIA_STATE)).toBe(true);
+      expect(retrySocket.sent).toEqual([JSON.stringify(JOIN), JSON.stringify(MEDIA_STATE)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending reconnect on leave() and reports an expected close once", () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket, closes } = setup({ url: "ws://test/ws" });
+      expect(client.send(JOIN)).toBe(true);
+      socket.simulateClose(1006, "");
+      expect(FakeWebSocket.instances).toHaveLength(1);
+
+      client.leave();
+      expect(closes).toEqual([{ code: 1000, reason: "Left", expected: true }]);
+
+      vi.advanceTimersByTime(10000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      client.leave();
+      expect(closes).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("handles leave() before the socket opens: closes without flushing queued frames", () => {

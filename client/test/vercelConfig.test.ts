@@ -33,6 +33,18 @@ describe("Vercel SPA rewrites", () => {
     }
   });
 
+  // Note: no /ws rewrite — Vercel external rewrites do not proxy WebSocket
+  // upgrades (verified live: handshake 404), so browsers connect directly
+  // to the signaling server via VITE_WS_SERVER_URL / VITE_SERVER_URL.
+  it.each([
+    ["root vercel.json", "../vercel.json"],
+    ["client vercel.json", "vercel.json"],
+  ])("%s has no dead /ws rewrite (WS connects via env-configured origin)", (_label, path) => {
+    const config = readVercelConfig(path);
+    const rewrites = config.rewrites ?? [];
+    expect(rewrites.find((r) => r.source === "/ws")).toBeUndefined();
+  });
+
   it("root vercel.json builds the client package", () => {
     const config = readVercelConfig("../vercel.json");
     expect(config.framework).toBe("vite");

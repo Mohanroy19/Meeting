@@ -6,6 +6,16 @@ import { parseServerMessage, type ClientMessage, type ServerMessage } from "./pr
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 
+/**
+ * Bounded reconnect policy for failures that happen *before* the first
+ * successful open (e.g. signaling server cold-starting or briefly
+ * unreachable): retry with doubling delays (1s, 2s, 4s), then give up and
+ * report the close exactly once. Once a socket has opened, closes are
+ * reported immediately — the session layer owns recovery from there, and a
+ * silent reconnect would lose the server-side join.
+ */
+export const SIGNALING_RECONNECT_DELAYS_MS = [1000, 2000, 4000] as const;
+
 export interface SignalingCloseInfo {
   code: number;
   reason: string;
@@ -34,32 +44,46 @@ export interface SignalingClientOptions {
  *
  * - Messages sent while the socket is still CONNECTING are queued and flushed
  *   on open, so callers can `send(join)` immediately after construction.
+ * - If the socket closes before ever opening, it retries with bounded
+ *   exponential backoff (`SIGNALING_RECONNECT_DELAYS_MS`) before reporting
+ *   the close; queued frames survive across those retries.
  * - Server frames are JSON-parsed and validated; malformed frames are surfaced
  *   through `onMalformedMessage` and never thrown.
- * - `leave()` marks the close as intentional so `onClose` can distinguish an
- *   explicit departure from an unexpected connection loss.
+ * - `leave()` marks the close as intentional (and cancels any pending
+ *   reconnect) so `onClose` can distinguish an explicit departure from an
+ *   unexpected connection loss. A client reports its close exactly once.
  */
 export class SignalingClient {
   readonly url: string;
 
-  private readonly ws: WebSocket;
+  private ws: WebSocket;
   private readonly handlers: SignalingHandlers;
+  private readonly WebSocketImpl: typeof WebSocket;
   private readonly outbox: string[] = [];
   private intentionalClose = false;
   private closeReported = false;
   private leaveSent = false;
+  private opened = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(handlers: SignalingHandlers, options: SignalingClientOptions = {}) {
     this.handlers = handlers;
     this.url = options.url ?? wsUrl();
-    const WebSocketImpl = options.WebSocketImpl ?? WebSocket;
-    this.ws = new WebSocketImpl(this.url);
+    this.WebSocketImpl = options.WebSocketImpl ?? WebSocket;
+    this.ws = this.connect();
+  }
 
-    this.ws.onopen = () => {
-      if (this.intentionalClose || this.closeReported) return;
+  private connect(): WebSocket {
+    const socket = new this.WebSocketImpl(this.url);
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (socket !== this.ws || this.intentionalClose || this.closeReported) return;
+      this.opened = true;
       for (const payload of this.outbox.splice(0)) {
         try {
-          this.ws.send(payload);
+          socket.send(payload);
         } catch {
           // The close handler reports the failure; pending frames are dropped.
           break;
@@ -67,7 +91,8 @@ export class SignalingClient {
       }
     };
 
-    this.ws.onmessage = (event: MessageEvent) => {
+    socket.onmessage = (event: MessageEvent) => {
+      if (socket !== this.ws) return;
       if (typeof event.data !== "string") {
         this.handlers.onMalformedMessage?.(event.data);
         return;
@@ -87,30 +112,60 @@ export class SignalingClient {
       this.handlers.onMessage(message);
     };
 
-    this.ws.onerror = () => {
+    socket.onerror = () => {
       // Browsers follow an error event with close; all cleanup happens there.
     };
 
-    this.ws.onclose = (event: CloseEvent) => {
-      if (this.closeReported) return;
-      this.closeReported = true;
-      this.outbox.length = 0;
-      this.handlers.onClose({
-        code: event.code,
-        reason: event.reason,
-        expected: this.intentionalClose,
-      });
+    socket.onclose = (event: CloseEvent) => {
+      if (socket !== this.ws) return;
+      this.handleSocketClose(event);
     };
+
+    return socket;
+  }
+
+  private handleSocketClose(event: CloseEvent): void {
+    if (this.closeReported) return;
+    if (!this.intentionalClose && !this.opened && this.reconnectTimer === null) {
+      const delay = SIGNALING_RECONNECT_DELAYS_MS[this.reconnectAttempts];
+      if (delay !== undefined) {
+        this.reconnectAttempts += 1;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (!this.intentionalClose && !this.closeReported) {
+            this.connect();
+          }
+        }, delay);
+        return;
+      }
+    }
+    this.reportClose({ code: event.code, reason: event.reason, expected: this.intentionalClose });
+  }
+
+  private reportClose(info: SignalingCloseInfo): void {
+    if (this.closeReported) return;
+    this.closeReported = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.outbox.length = 0;
+    this.handlers.onClose(info);
   }
 
   /**
    * Serialize and send a signaling message.
    * Returns false when the socket is closing/closed or after `leave()`.
-   * Returns true when the frame was sent now or queued until the socket opens.
+   * Returns true when the frame was sent now or queued until the socket opens
+   * (including while a bounded reconnect is pending).
    */
   send(message: ClientMessage): boolean {
     if (this.intentionalClose || this.closeReported) return false;
     const payload = JSON.stringify(message);
+    if (this.reconnectTimer !== null) {
+      this.outbox.push(payload);
+      return true;
+    }
     if (this.ws.readyState === WS_OPEN) {
       try {
         this.ws.send(payload);
@@ -130,6 +185,11 @@ export class SignalingClient {
   leave(): void {
     if (this.closeReported) return;
     this.intentionalClose = true;
+    if (this.reconnectTimer !== null) {
+      // No live socket to close — cancel the pending retry and report now.
+      this.reportClose({ code: 1000, reason: "Left", expected: true });
+      return;
+    }
     if (!this.leaveSent) {
       this.leaveSent = true;
       if (this.ws.readyState === WS_OPEN) {
