@@ -20,7 +20,7 @@
 
 - [x] 4.1 Run the full automated gate: server tests + build, client tests + build, complete Playwright E2E suite, and `openspec validate "fix-vercel-deployment-links" --strict` plus `openspec validate "add-p2p-video-meetings" --strict`. Verify: all pass with no failures.
 - [x] 4.2 Commit all current changes (code, config, tests, docs, and `openspec/`) and push `main` to `https://github.com/Mohanroy19/Meeting.git`; confirm no secrets, `.env` files, `node_modules/`, `dist/`, or Playwright artifacts are included. Verify: `git status` is clean and `git log`/`ls-remote` show the new commit on `origin/main`.
-- [ ] 4.3 Operator go-live check after redeploy: open the deployed site, create a meeting, copy the invite link (must start with the deployed origin), open it directly in a fresh tab (must load the app, not a 404), and join from a second browser. Record the live production URL and outcome in the README verification section. Verify: the deployed URL is reachable and the join flow works against the deployed signaling server.
+- [x] 4.3 Operator go-live check after redeploy: open the deployed site, create a meeting, copy the invite link (must start with the deployed origin), open it directly in a fresh tab (must load the app, not a 404), and join from a second browser. Record the live production URL and outcome in the README verification section. Verify: the deployed URL is reachable and the join flow works against the deployed signaling server.
 
 ## Workflow follow-up
 

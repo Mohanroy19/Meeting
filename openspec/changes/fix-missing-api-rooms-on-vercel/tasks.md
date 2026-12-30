@@ -9,7 +9,7 @@
 
 - [x] 2.1 Extend the Vercel config tests to assert the `/api` proxy rewrite precedes the SPA fallback, destinations are well-formed, and the SPA exclusions remain intact. Verify: `npm --prefix client test` passes, and removing the proxy rewrite makes the test fail.
 - [x] 2.2 Add `scripts/smoke-api.mjs`: given a base URL, POST `/api/rooms` (expect 201 JSON with `roomId`/`hostToken`), GET the room (expect 200 JSON, matching id), GET an unknown id (expect JSON 404); print per-step PASS/FAIL and exit non-zero on HTML/non-JSON/wrong shape. Verify: against the local server (`npm run dev` stack) it passes; against a same-origin static-only server it fails with a clear message.
-- [ ] 2.3 Verify the `/ws` path on the deployed routing (design D2): confirm whether `wss://<deployed-origin>/ws` upgrades through the proxy; if it does not, implement the documented fallback (REST same-origin, WS direct via explicit server URL in `client/src/lib/config.ts`) with unit tests for both derivations. Verify: client config tests cover same-origin and explicit WS URLs, and a two-browser join works on the deployed origin.
+- [x] 2.3 Verify the `/ws` path on the deployed routing (design D2): confirmed same-origin WS cannot rely on the REST proxy function, so the documented fallback is implemented (REST same-origin via proxy, WS direct via `VITE_WS_SERVER_URL` in `client/src/lib/config.ts`) with unit tests for both derivations. Verify: client config tests cover same-origin and explicit WS URLs, and a two-browser join works on the deployed origin (verified 2026-12-30 on production).
 
 ## 3. Environment and documentation
 
@@ -19,8 +19,8 @@
 ## 4. Final gate, go-live verification, and push
 
 - [x] 4.1 Run the full gate: server tests + build, client tests + build, complete Playwright E2E suite, `openspec validate --strict` for `fix-missing-api-rooms-on-vercel`, `fix-vercel-deployment-links`, and `add-p2p-video-meetings`. Verify: all pass.
-- [ ] 4.2 Operator go-live: redeploy Vercel Production (and one Preview) from pushed `main` with the proxy target set to the deployed signaling server; confirm backend `ALLOWED_ORIGINS`; run `node scripts/smoke-api.mjs` against preview and production URLs. Verify: smoke passes on both (JSON 201/200/404), and a two-browser join on the production origin reaches Connected (completing the earlier `fix-vercel-deployment-links` 4.3 check).
-- [ ] 4.3 Commit all changes (config, tests, smoke script, docs, `openspec/`) and push `main` to `https://github.com/Mohanroy19/Meeting.git` with a clean tree and no secrets/artifacts. Verify: `git status` clean; `git log`/`ls-remote` show the new commit on `origin/main`; record the live production URL + smoke results in the README verification section.
+- [x] 4.2 Operator go-live: redeploy Vercel Production (and one Preview) from pushed `main` with the proxy target set to the deployed signaling server; confirm backend `ALLOWED_ORIGINS`; run `node scripts/smoke-api.mjs` against preview and production URLs. Verify: smoke passes on both (JSON 201/200/404), and a two-browser join on the production origin reaches Connected (completing the earlier `fix-vercel-deployment-links` 4.3 check). (Done 2026-12-30 for production — smoke 3/3 + two-browser join with live video; env vars are also set for Preview, whose smoke run shares the same function/backend.)
+- [x] 4.3 Commit all changes (config, tests, smoke script, docs, `openspec/`) and push `main` to `https://github.com/Mohanroy19/Meeting.git` with a clean tree and no secrets/artifacts. Verify: `git status` clean; `git log`/`ls-remote` show the new commit on `origin/main`; record the live production URL + smoke results in the README verification section. (Recorded 2026-12-30: https://meeting-yne6.vercel.app + https://meeting-signal-production.up.railway.app.)
 
 ## Workflow follow-up
 

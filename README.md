@@ -380,6 +380,9 @@ Notes:
 | End-to-end (Playwright, Chromium, fake media, 3 workers, no retries) | `npm run e2e` | 30 tests in 14 files passed (28 default unlimited + 2 optional-cap), 3 consecutive green runs |
 | Spec validation | `cd openspec && openspec validate "add-p2p-video-meetings" --strict` | Passed |
 | Responsive/focus/overflow check | `e2e/tests/responsive.spec.ts` | 375×667 and 1440×900 passed: no horizontal overflow, visible keyboard focus ring, readable in-viewport controls, side panels within viewport, side-by-side vs stacked tiles |
+| Production deployment smoke (2026-12-30) | `npm run smoke:api -- https://meeting-yne6.vercel.app` | Passed: `POST /api/rooms` 201 via the `/api` proxy to the Railway signaling server, room lookup 200, unknown room JSON 404; two-browser (Playwright, fake media) join on the production origin reached Connected with live video on both sides |
+
+**Production deployment (2026-12-30):** frontend https://meeting-yne6.vercel.app (Vercel; `SIGNALING_SERVER_URL` + `VITE_WS_SERVER_URL` set for Production/Preview, `VITE_SERVER_URL` empty), signaling server https://meeting-signal-production.up.railway.app (Railway project `meeting-signal`, single instance; currently running on Railway trial credits — usage $0.00 on 2026-12-30. Trial credits are finite: migrate to a free tier such as Render's free web service (sleeps when idle) before they run out, then update the two Vercel env vars to the new server URL and redeploy).
 
 ### Manual real-world verification
 
