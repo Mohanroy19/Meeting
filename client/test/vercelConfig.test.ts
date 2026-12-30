@@ -68,12 +68,16 @@ describe("Vercel API proxy functions", () => {
 
   // The catch-all above only matches one segment on non-Next Vercel projects
   // (verified against a live deployment), so GET /api/rooms/:roomId needs its
-  // own dynamic route in both deployment roots.
+  // own dynamic route in both deployment roots. Each function is compiled
+  // separately by Vercel (a re-export fails with "Cannot find module"), so
+  // the [id] files must be full self-contained copies of the handler.
   it.each([
     ["root api/rooms/[id].ts", "../api/rooms/[id].ts"],
     ["client api/rooms/[id].ts", "api/rooms/[id].ts"],
-  ])("%s re-exports the shared proxy handler for nested room lookups", (_label, path) => {
+  ])("%s is a self-contained copy of the proxy handler", (_label, path) => {
     const source = readFileSync(resolve(process.cwd(), path), "utf8");
-    expect(source).toContain('export { default } from "../[...path].ts"');
+    const handler = readFileSync(resolve(process.cwd(), "../api/[...path].ts"), "utf8");
+    expect(source).toBe(handler);
+    expect(source).toContain("SIGNALING_SERVER_URL");
   });
 });
