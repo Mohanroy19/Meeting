@@ -1,10 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { toIceServers, type ServerConfig } from "./config.js";
+import { toIceServers, type IceServer, type ServerConfig } from "./config.js";
+import { createMeteredTurnFetcher } from "./meteredTurn.js";
 import type { RoomRegistry } from "./rooms.js";
 
 export interface HttpHandlerDeps {
   config: ServerConfig;
   registry: RoomRegistry;
+  /** Injectable Metered TURN fetcher (tests); defaults to the real one. */
+  fetchMeteredIceServers?: () => Promise<IceServer[]>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -37,8 +40,16 @@ function decodeRoomId(raw: string): string | null {
  * listed in ALLOWED_ORIGINS; requests from other origins still run without
  * CORS headers so browsers block the response.
  */
-export function createHttpHandler({ config, registry }: HttpHandlerDeps) {
+export function createHttpHandler({ config, registry, fetchMeteredIceServers }: HttpHandlerDeps) {
   const allowedOrigins = new Set(config.allowedOrigins);
+  // A statically configured TURN relay wins; otherwise (when Metered is
+  // configured) fresh Metered credentials are fetched per request and
+  // advertised ahead of the public fallback list.
+  const meteredFetcher =
+    fetchMeteredIceServers ??
+    (config.meteredTurn && !config.turn
+      ? createMeteredTurnFetcher(config.meteredTurn).fetchIceServers
+      : null);
 
   return function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     const method = (req.method ?? "GET").toUpperCase();
@@ -95,7 +106,18 @@ export function createHttpHandler({ config, registry }: HttpHandlerDeps) {
     }
 
     if (method === "GET" && pathname === "/api/ice-servers") {
-      sendJson(res, 200, { iceServers: toIceServers(config) });
+      const base = toIceServers(config);
+      if (meteredFetcher !== null && config.turn === null) {
+        void meteredFetcher()
+          .then((metered) => {
+            const servers =
+              metered.length > 0 ? [base[0], ...metered, ...base.slice(1)] : base;
+            sendJson(res, 200, { iceServers: servers });
+          })
+          .catch(() => sendJson(res, 200, { iceServers: base }));
+      } else {
+        sendJson(res, 200, { iceServers: base });
+      }
       return;
     }
 

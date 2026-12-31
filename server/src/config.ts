@@ -39,6 +39,17 @@ export interface TurnConfig {
   credential: string;
 }
 
+/**
+ * Metered Open Relay credentials fetched server-side from
+ * `https://<appName>.metered.live/api/v1/turn/credentials?apiKey=…`.
+ * Fetched credentials can be short-lived, so they are never baked into
+ * env vars as static TURN_* values; the server fetches fresh ones.
+ */
+export interface MeteredTurnConfig {
+  apiKey: string;
+  appName: string;
+}
+
 export interface ServerConfig {
   port: number;
   allowedOrigins: string[];
@@ -49,6 +60,8 @@ export interface ServerConfig {
   maxParticipants: number | null;
   stunUrls: string[];
   turn: TurnConfig | null;
+  /** Metered Open Relay fetch config, or null when not configured. */
+  meteredTurn: MeteredTurnConfig | null;
   /** Advertise the free public TURN relay when `turn` is not configured. */
   publicTurnFallback: boolean;
   /** Ping interval for dead signaling connections; injectable for tests. */
@@ -144,6 +157,23 @@ function parseOrigins(env: Env): string[] {
   return [...origins];
 }
 
+function parseMeteredTurn(env: Env): MeteredTurnConfig | null {
+  const apiKey = readValue(env, "METERED_TURN_API_KEY");
+  const appName = readValue(env, "METERED_TURN_APP_NAME");
+  if (apiKey === undefined && appName === undefined) return null;
+  if (apiKey === undefined || appName === undefined) {
+    throw new ConfigError(
+      "Metered TURN is partially configured: set METERED_TURN_API_KEY and METERED_TURN_APP_NAME together",
+    );
+  }
+  if (!/^[a-zA-Z0-9-]+$/.test(appName)) {
+    throw new ConfigError(
+      `METERED_TURN_APP_NAME "${appName}" must be a Metered app subdomain (letters, digits, hyphens)`,
+    );
+  }
+  return { apiKey, appName };
+}
+
 function parsePublicTurnFallback(env: Env): boolean {
   const raw = readValue(env, "PUBLIC_TURN_FALLBACK");
   if (raw === undefined) return true;
@@ -208,6 +238,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     maxParticipants: parseMaxParticipants(env),
     stunUrls: parseStunUrls(env),
     turn: parseTurn(env),
+    meteredTurn: parseMeteredTurn(env),
     publicTurnFallback: parsePublicTurnFallback(env),
     heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
   };

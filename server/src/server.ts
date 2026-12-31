@@ -1,5 +1,5 @@
 import http from "node:http";
-import type { ServerConfig } from "./config.js";
+import type { IceServer, ServerConfig } from "./config.js";
 import { createHttpHandler } from "./http.js";
 import { RoomRegistry } from "./rooms.js";
 import { attachSignaling, type SignalingServer } from "./ws.js";
@@ -20,7 +20,12 @@ export interface MeetingServer {
  * registry). Tests create one per suite on an ephemeral port; `src/index.ts`
  * creates the process-wide one.
  */
-export function createServer(config: ServerConfig): MeetingServer {
+export interface CreateServerDeps {
+  /** Injectable Metered TURN fetcher (tests); defaults to the real one. */
+  fetchMeteredIceServers?: () => Promise<IceServer[]>;
+}
+
+export function createServer(config: ServerConfig, deps: CreateServerDeps = {}): MeetingServer {
   const registry = new RoomRegistry({
     graceMs: config.roomGraceMs,
     maxRooms: config.maxRooms,
@@ -28,7 +33,11 @@ export function createServer(config: ServerConfig): MeetingServer {
     maxParticipants: config.maxParticipants,
   });
   const httpServer = http.createServer();
-  const httpHandler = createHttpHandler({ config, registry });
+  const httpHandler = createHttpHandler({
+    config,
+    registry,
+    fetchMeteredIceServers: deps.fetchMeteredIceServers,
+  });
   httpServer.on("request", httpHandler);
   const signaling = attachSignaling(httpServer, config, registry);
 

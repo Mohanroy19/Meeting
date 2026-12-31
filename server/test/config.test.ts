@@ -12,6 +12,7 @@ describe("loadConfig", () => {
       maxParticipants: null,
       stunUrls: ["stun:stun.l.google.com:19302"],
       turn: null,
+      meteredTurn: null,
       publicTurnFallback: true,
       heartbeatIntervalMs: 10_000,
     });
@@ -44,6 +45,7 @@ describe("loadConfig", () => {
         username: "alice",
         credential: "s3cret",
       },
+      meteredTurn: null,
       publicTurnFallback: true,
       heartbeatIntervalMs: 10_000,
     });
@@ -115,6 +117,30 @@ describe("loadConfig", () => {
           TURN_CREDENTIAL: "c",
         }),
       ).toThrow(/TURN_URLS entry/);
+    });
+  });
+
+  describe("Metered TURN configuration", () => {
+    it("parses API key and app name when both are set", () => {
+      const config = loadConfig({
+        METERED_TURN_API_KEY: "key-123",
+        METERED_TURN_APP_NAME: "my-meeting-app",
+      });
+      expect(config.meteredTurn).toEqual({ apiKey: "key-123", appName: "my-meeting-app" });
+    });
+
+    it.each([
+      ["api key only", { METERED_TURN_API_KEY: "key-123" }],
+      ["app name only", { METERED_TURN_APP_NAME: "my-meeting-app" }],
+    ])("rejects partial configuration: %s", (_label, env) => {
+      expect(() => loadConfig(env)).toThrow(ConfigError);
+      expect(() => loadConfig(env)).toThrow(/Metered TURN is partially configured/);
+    });
+
+    it("rejects an app name that is not a subdomain", () => {
+      expect(() =>
+        loadConfig({ METERED_TURN_API_KEY: "k", METERED_TURN_APP_NAME: "bad.name/x" }),
+      ).toThrow(/METERED_TURN_APP_NAME/);
     });
   });
 

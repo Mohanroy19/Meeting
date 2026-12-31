@@ -24,9 +24,11 @@ function main(): void {
         `TURN relay: ${
           config.turn
             ? "enabled (configured)"
-            : config.publicTurnFallback
-              ? "public fallback enabled (set TURN_* for a dedicated relay)"
-              : "not configured"
+            : config.meteredTurn
+              ? "Metered Open Relay enabled (fresh credentials fetched on demand)"
+              : config.publicTurnFallback
+                ? "public fallback enabled (set TURN_* or METERED_TURN_* for a dedicated relay)"
+                : "not configured"
         }`,
       );
     })

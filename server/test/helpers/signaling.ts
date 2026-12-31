@@ -18,6 +18,7 @@ export const baseConfig: ServerConfig = {
   maxParticipants: null,
   stunUrls: ["stun:stun.l.google.com:19302"],
   turn: null,
+  meteredTurn: null,
   publicTurnFallback: false,
   heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
 };

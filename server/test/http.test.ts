@@ -1,7 +1,7 @@
 import type { WebSocket } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_HEARTBEAT_INTERVAL_MS, type ServerConfig } from "../src/config.js";
-import { createServer, type MeetingServer } from "../src/server.js";
+import { createServer, type CreateServerDeps, type MeetingServer } from "../src/server.js";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
 
@@ -14,14 +14,15 @@ const baseConfig: ServerConfig = {
   maxParticipants: null,
   stunUrls: ["stun:stun.l.google.com:19302"],
   turn: null,
+  meteredTurn: null,
   publicTurnFallback: false,
   heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
 };
 
 const servers: MeetingServer[] = [];
 
-async function start(overrides: Partial<ServerConfig> = {}) {
-  const server = createServer({ ...baseConfig, ...overrides });
+async function start(overrides: Partial<ServerConfig> = {}, deps: CreateServerDeps = {}) {
+  const server = createServer({ ...baseConfig, ...overrides }, deps);
   const port = await server.listen(0, "127.0.0.1");
   servers.push(server);
   return { server, baseUrl: `http://127.0.0.1:${port}` };
@@ -186,6 +187,53 @@ describe("REST API", () => {
     };
     expect(body.iceServers[0]).toEqual({ urls: ["stun:stun.l.google.com:19302"] });
     expect(body.iceServers[1].urls).toContain("turn:openrelay.metered.ca:443");
+    expect(body.iceServers[1].username).toBe("openrelayproject");
+  });
+
+  it("GET /api/ice-servers advertises fetched Metered TURN ahead of the public fallback", async () => {
+    const { baseUrl } = await start(
+      {
+        publicTurnFallback: true,
+        meteredTurn: { apiKey: "key-123", appName: "my-meeting-app" },
+      },
+      {
+        fetchMeteredIceServers: async () => [
+          { urls: ["turn:a.relay.metered.ca:80"], username: "u1", credential: "c1" },
+        ],
+      },
+    );
+    const response = await fetch(`${baseUrl}/api/ice-servers`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      iceServers: Array<{ urls: string[]; username?: string; credential?: string }>;
+    };
+    expect(body.iceServers[0]).toEqual({ urls: ["stun:stun.l.google.com:19302"] });
+    expect(body.iceServers[1]).toEqual({
+      urls: ["turn:a.relay.metered.ca:80"],
+      username: "u1",
+      credential: "c1",
+    });
+    expect(body.iceServers[2].username).toBe("openrelayproject");
+  });
+
+  it("GET /api/ice-servers falls back to the public list when the Metered fetch fails", async () => {
+    const { baseUrl } = await start(
+      {
+        publicTurnFallback: true,
+        meteredTurn: { apiKey: "key-123", appName: "my-meeting-app" },
+      },
+      {
+        fetchMeteredIceServers: async () => {
+          throw new Error("upstream down");
+        },
+      },
+    );
+    const response = await fetch(`${baseUrl}/api/ice-servers`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      iceServers: Array<{ urls: string[]; username?: string }>;
+    };
+    expect(body.iceServers).toHaveLength(2);
     expect(body.iceServers[1].username).toBe("openrelayproject");
   });
 
