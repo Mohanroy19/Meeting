@@ -19,6 +19,7 @@ export const PUBLIC_TURN_FALLBACK = {
   urls: [
     "turn:openrelay.metered.ca:80",
     "turn:openrelay.metered.ca:443",
+    "turns:openrelay.metered.ca:443",
     "turn:openrelay.metered.ca:3478",
   ],
   username: "openrelayproject",
