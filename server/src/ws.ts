@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
-import type { ServerConfig } from "./config.js";
+import { isOriginAllowed, type ServerConfig } from "./config.js";
 import {
   CLOSE_CODES,
   MAX_MESSAGE_BYTES,
@@ -164,7 +164,6 @@ export function attachSignaling(
   config: ServerConfig,
   registry: RoomRegistry,
 ): SignalingServer {
-  const allowedOrigins = new Set(config.allowedOrigins);
   const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const states = new Map<WebSocket, ConnectionState>();
 
@@ -774,7 +773,7 @@ export function attachSignaling(
     }
 
     const origin = req.headers.origin;
-    if (origin === undefined || !allowedOrigins.has(origin)) {
+    if (origin === undefined || !isOriginAllowed(origin, config.allowedOrigins)) {
       writeHttpError(socket, 403, "Forbidden");
       return;
     }

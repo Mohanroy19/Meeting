@@ -137,24 +137,104 @@ function parseList(env: Env, name: string, defaultValue: string[]): string[] {
   return items;
 }
 
+const WILDCARD_ORIGIN_RE = /^(https?):\/\/\*\.([^/]+)$/i;
+const HOSTNAME_RE = /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/;
+
+function parseOriginEntry(raw: string): string {
+  const pattern = WILDCARD_ORIGIN_RE.exec(raw);
+  if (pattern === null && raw.includes("*")) {
+    // The URL parser accepts "*" in hostnames, so reject malformed
+    // wildcard attempts here instead of treating them as exact origins.
+    throw new ConfigError(
+      `ALLOWED_ORIGINS entry "${raw}" is not a valid wildcard pattern such as https://*.vercel.app`,
+    );
+  }
+  if (pattern !== null) {
+    // Opt-in wildcard-subdomain pattern such as https://*.vercel.app
+    // (for dynamically generated frontend preview origins). The suffix
+    // must be a multi-label hostname with an optional port.
+    let suffixUrl: URL;
+    try {
+      suffixUrl = new URL(`https://${pattern[2]}`);
+    } catch {
+      throw new ConfigError(
+        `ALLOWED_ORIGINS entry "${raw}" is not a valid wildcard pattern such as https://*.vercel.app`,
+      );
+    }
+    if (
+      !HOSTNAME_RE.test(suffixUrl.hostname) ||
+      suffixUrl.pathname !== "/" ||
+      suffixUrl.search !== "" ||
+      suffixUrl.hash !== "" ||
+      (suffixUrl.port !== "" && !/^\d+$/.test(suffixUrl.port))
+    ) {
+      throw new ConfigError(
+        `ALLOWED_ORIGINS entry "${raw}" is not a valid wildcard pattern such as https://*.vercel.app`,
+      );
+    }
+    const port = suffixUrl.port === "" ? "" : `:${suffixUrl.port}`;
+    return `${pattern[1].toLowerCase()}://*.${suffixUrl.hostname.toLowerCase()}${port}`;
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`ALLOWED_ORIGINS entry "${raw}" is not a valid origin`);
+  }
+  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+    throw new ConfigError(
+      `ALLOWED_ORIGINS entry "${raw}" must be an origin such as https://meeting.example.com`,
+    );
+  }
+  return url.origin;
+}
+
 function parseOrigins(env: Env): string[] {
   const rawOrigins = parseList(env, "ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS);
   const origins = new Set<string>();
   for (const raw of rawOrigins) {
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      throw new ConfigError(`ALLOWED_ORIGINS entry "${raw}" is not a valid origin`);
-    }
-    if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
-      throw new ConfigError(
-        `ALLOWED_ORIGINS entry "${raw}" must be an origin such as https://meeting.example.com`,
-      );
-    }
-    origins.add(url.origin);
+    origins.add(parseOriginEntry(raw));
   }
   return [...origins];
+}
+
+function defaultPort(protocol: string): string {
+  return protocol === "https:" ? "443" : "80";
+}
+
+/**
+ * Does `origin` match an allowlist entry (exact origin or an opt-in
+ * wildcard-subdomain pattern such as `https://*.vercel.app`)?
+ * A pattern matches only proper subdomains (never the apex) with the
+ * same scheme and effective port.
+ */
+export function isOriginAllowed(origin: string, allowedOrigins: readonly string[]): boolean {
+  if (allowedOrigins.includes(origin)) return true;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  for (const entry of allowedOrigins) {
+    const pattern = WILDCARD_ORIGIN_RE.exec(entry);
+    if (pattern === null) continue;
+    if (url.protocol !== `${pattern[1].toLowerCase()}:`) continue;
+    let suffixUrl: URL;
+    try {
+      suffixUrl = new URL(`https://${pattern[2]}`);
+    } catch {
+      continue;
+    }
+    const suffix = suffixUrl.hostname.toLowerCase();
+    const host = url.hostname.toLowerCase();
+    if (host === suffix || !host.endsWith(`.${suffix}`)) continue;
+    const originPort = url.port || defaultPort(url.protocol);
+    const patternPort = suffixUrl.port || defaultPort(`${pattern[1].toLowerCase()}:`);
+    if (originPort !== patternPort) continue;
+    return true;
+  }
+  return false;
 }
 
 function parseMeteredTurn(env: Env): MeteredTurnConfig | null {

@@ -1,4 +1,4 @@
-import { wsUrl } from "../lib/config";
+import { wsUrlCandidates } from "../lib/config";
 import { parseServerMessage, type ClientMessage, type ServerMessage } from "./protocol";
 
 // WebSocket readyState values (mirrored as constants so tests never depend on
@@ -18,6 +18,22 @@ const WS_OPEN = 1;
  */
 export const SIGNALING_RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 10000, 15000, 15000] as const;
 
+/**
+ * Per-attempt connect timeout: a socket still CONNECTING after this long
+ * (e.g. a firewall silently dropping the SYN/handshake on a restrictive
+ * network) is abandoned locally so the bounded backoff retry can proceed
+ * instead of stalling indefinitely in CONNECTING.
+ */
+export const SIGNALING_CONNECT_TIMEOUT_MS = 10_000;
+
+/** Observable signaling connection state. */
+export type SignalingConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "failed"
+  | "closed";
+
 export interface SignalingCloseInfo {
   code: number;
   reason: string;
@@ -32,13 +48,24 @@ export interface SignalingHandlers {
   onClose: (info: SignalingCloseInfo) => void;
   /** Called when a frame arrives that is not a valid server message. Never throws. */
   onMalformedMessage?: (raw: unknown) => void;
+  /** Called on signaling connection-state transitions. Never throws. */
+  onConnectionStateChange?: (state: SignalingConnectionState) => void;
 }
 
 export interface SignalingClientOptions {
-  /** Overrides the derived `ws(s)://<server>/ws` URL (used by tests). */
+  /** Overrides the derived `ws(s)://<server>/ws` URL (used by tests). Single candidate. */
   url?: string;
+  /**
+   * Ordered WS URL candidates cycled across pre-open retries (defaults to
+   * `wsUrlCandidates()`). The first candidate is tried first.
+   */
+  urls?: readonly string[];
   /** WebSocket constructor override (used by tests). */
   WebSocketImpl?: typeof WebSocket;
+  /** Per-attempt connect timeout in ms; 0 disables. Default 10_000. */
+  connectTimeoutMs?: number;
+  /** Pre-open reconnect delay schedule override (used by diagnostics/tests). */
+  reconnectDelaysMs?: readonly number[];
 }
 
 /**
@@ -56,7 +83,15 @@ export interface SignalingClientOptions {
  *   unexpected connection loss. A client reports its close exactly once.
  */
 export class SignalingClient {
-  readonly url: string;
+  private currentUrl: string;
+  private readonly candidates: readonly string[];
+  private readonly connectTimeoutMs: number;
+  private readonly reconnectDelaysMs: readonly number[];
+
+  /** URL of the current (or most recent) connection attempt. */
+  get url(): string {
+    return this.currentUrl;
+  }
 
   private ws: WebSocket;
   private readonly handlers: SignalingHandlers;
@@ -68,21 +103,53 @@ export class SignalingClient {
   private opened = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private timedOutSocket: WebSocket | null = null;
+  private state: SignalingConnectionState = "connecting";
+
+  /** Current observable connection state. */
+  get connectionState(): SignalingConnectionState {
+    return this.state;
+  }
 
   constructor(handlers: SignalingHandlers, options: SignalingClientOptions = {}) {
     this.handlers = handlers;
-    this.url = options.url ?? wsUrl();
+    this.candidates =
+      options.urls !== undefined && options.urls.length > 0
+        ? [...options.urls]
+        : options.url !== undefined
+          ? [options.url]
+          : wsUrlCandidates();
+    this.currentUrl = this.candidates[0];
+    this.connectTimeoutMs = options.connectTimeoutMs ?? SIGNALING_CONNECT_TIMEOUT_MS;
+    this.reconnectDelaysMs = options.reconnectDelaysMs ?? SIGNALING_RECONNECT_DELAYS_MS;
     this.WebSocketImpl = options.WebSocketImpl ?? WebSocket;
     this.ws = this.connect();
   }
 
+  private setConnectionState(state: SignalingConnectionState): void {
+    if (this.state === state) return;
+    this.state = state;
+    try {
+      this.handlers.onConnectionStateChange?.(state);
+    } catch {
+      // Observers must never break signaling.
+    }
+  }
+
   private connect(): WebSocket {
-    const socket = new this.WebSocketImpl(this.url);
+    // Pre-open retries cycle through the candidate origins so a blocked
+    // primary origin does not prevent joining via a secondary one.
+    this.currentUrl = this.candidates[this.reconnectAttempts % this.candidates.length];
+    const socket = new this.WebSocketImpl(this.currentUrl);
     this.ws = socket;
+    this.armConnectTimer(socket);
 
     socket.onopen = () => {
       if (socket !== this.ws || this.intentionalClose || this.closeReported) return;
       this.opened = true;
+      this.clearConnectTimer();
+      this.setConnectionState("connected");
       for (const payload of this.outbox.splice(0)) {
         try {
           socket.send(payload);
@@ -120,18 +187,54 @@ export class SignalingClient {
 
     socket.onclose = (event: CloseEvent) => {
       if (socket !== this.ws) return;
+      // The connect-timeout path already handled this socket's close; the
+      // browser's own close event for it must not be handled twice.
+      if (socket === this.timedOutSocket) return;
       this.handleSocketClose(event);
     };
 
     return socket;
   }
 
+  private armConnectTimer(socket: WebSocket): void {
+    this.clearConnectTimer();
+    if (this.connectTimeoutMs <= 0) return;
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (socket !== this.ws || this.opened || this.intentionalClose || this.closeReported) {
+        return;
+      }
+      if (socket.readyState !== WS_CONNECTING) return;
+      this.timedOutSocket = socket;
+      try {
+        socket.close();
+      } catch {
+        // Handle the close locally below regardless.
+      }
+      this.handleSocketClose({
+        code: 1006,
+        reason: "connect timeout",
+      } as CloseEvent);
+    }, this.connectTimeoutMs);
+    // Never keep a Node test/process alive just for this timer.
+    (this.connectTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
   private handleSocketClose(event: CloseEvent): void {
     if (this.closeReported) return;
+    this.clearConnectTimer();
     if (!this.intentionalClose && !this.opened && this.reconnectTimer === null) {
-      const delay = SIGNALING_RECONNECT_DELAYS_MS[this.reconnectAttempts];
+      const delay = this.reconnectDelaysMs[this.reconnectAttempts];
       if (delay !== undefined) {
         this.reconnectAttempts += 1;
+        this.setConnectionState("reconnecting");
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
           if (!this.intentionalClose && !this.closeReported) {
@@ -147,11 +250,13 @@ export class SignalingClient {
   private reportClose(info: SignalingCloseInfo): void {
     if (this.closeReported) return;
     this.closeReported = true;
+    this.clearConnectTimer();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.outbox.length = 0;
+    this.setConnectionState(info.expected ? "closed" : "failed");
     this.handlers.onClose(info);
   }
 
@@ -187,6 +292,7 @@ export class SignalingClient {
   leave(): void {
     if (this.closeReported) return;
     this.intentionalClose = true;
+    this.clearConnectTimer();
     if (this.reconnectTimer !== null) {
       // No live socket to close — cancel the pending retry and report now.
       this.reportClose({ code: 1000, reason: "Left", expected: true });

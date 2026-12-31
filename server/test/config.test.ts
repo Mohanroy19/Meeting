@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, loadConfig, toIceServers } from "../src/config.js";
+import { ConfigError, isOriginAllowed, loadConfig, toIceServers } from "../src/config.js";
 
 describe("loadConfig", () => {
   it("uses documented defaults when the environment is empty", () => {
@@ -170,6 +170,41 @@ describe("loadConfig", () => {
   ])("fails fast on invalid input: %s", (_label, env, pattern) => {
     expect(() => loadConfig(env)).toThrow(ConfigError);
     expect(() => loadConfig(env)).toThrow(pattern);
+  });
+});
+
+describe("wildcard origin patterns", () => {
+  it("parses wildcard-subdomain patterns alongside exact origins", () => {
+    const config = loadConfig({
+      ALLOWED_ORIGINS: "https://*.vercel.app, http://localhost:5173",
+    });
+    expect(config.allowedOrigins).toEqual(["https://*.vercel.app", "http://localhost:5173"]);
+  });
+
+  it.each([
+    ["empty suffix", "https://*."],
+    ["single-label suffix", "https://*.com"],
+    ["missing dot after asterisk", "https://*vercel.app"],
+  ])("rejects invalid wildcard pattern: %s", (_label, value) => {
+    expect(() => loadConfig({ ALLOWED_ORIGINS: value })).toThrow(ConfigError);
+    expect(() => loadConfig({ ALLOWED_ORIGINS: value })).toThrow(/wildcard pattern/);
+  });
+
+  it("matches proper subdomains only, with scheme and port checks", () => {
+    const allowed = ["https://*.vercel.app", "http://localhost:5173"];
+    expect(isOriginAllowed("http://localhost:5173", allowed)).toBe(true);
+    expect(isOriginAllowed("https://meeting-git-feature.vercel.app", allowed)).toBe(true);
+    expect(isOriginAllowed("https://vercel.app", allowed)).toBe(false);
+    expect(isOriginAllowed("http://meeting.vercel.app", allowed)).toBe(false);
+    expect(isOriginAllowed("https://evil-vercel.app", allowed)).toBe(false);
+    expect(isOriginAllowed("https://vercel.app.evil.com", allowed)).toBe(false);
+    expect(isOriginAllowed("not a url", allowed)).toBe(false);
+  });
+
+  it("requires the pattern port when one is configured", () => {
+    const allowed = ["https://*.example.com:8443"];
+    expect(isOriginAllowed("https://a.example.com:8443", allowed)).toBe(true);
+    expect(isOriginAllowed("https://a.example.com", allowed)).toBe(false);
   });
 });
 

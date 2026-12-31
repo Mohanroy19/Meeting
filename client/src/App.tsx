@@ -1,5 +1,8 @@
 import { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import ConnectivityDebugPanel, {
+  isConnectivityDebugEnabled,
+} from "./components/ConnectivityDebugPanel";
 import { getAppName } from "./lib/config";
 import LandingPage from "./pages/LandingPage";
 import RoomPage from "./pages/RoomPage";
@@ -16,6 +19,7 @@ export default function App() {
         <Route path="/room/:roomId" element={<RoomPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      {isConnectivityDebugEnabled() ? <ConnectivityDebugPanel /> : null}
     </BrowserRouter>
   );
 }

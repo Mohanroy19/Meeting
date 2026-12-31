@@ -3,9 +3,11 @@ import {
   DEFAULT_APP_NAME,
   apiUrl,
   getAppName,
+  getEndpointConfigError,
   getServerUrl,
   getWsServerUrl,
   wsUrl,
+  wsUrlCandidates,
   type LocationLike,
 } from "../src/lib/config";
 
@@ -36,6 +38,47 @@ describe("getServerUrl", () => {
     vi.stubEnv("VITE_SERVER_URL", "https://env.example.com/");
     expect(getServerUrl()).toBe("https://env.example.com");
     expect(apiUrl("/api/rooms")).toBe("https://env.example.com/api/rooms");
+  });
+
+  it("rejects malformed and non-HTTP(S) values naming the variable", () => {
+    expect(() => getServerUrl("not-a-url")).toThrow(/Invalid VITE_SERVER_URL "not-a-url"/);
+    expect(() => getServerUrl("ftp://signal.example.com")).toThrow(
+      /Invalid VITE_SERVER_URL/,
+    );
+    expect(() => getWsServerUrl("ws://signal.example.com")).toThrow(
+      /Invalid VITE_WS_SERVER_URL/,
+    );
+  });
+
+  it("reports endpoint config errors without throwing (diagnostics)", () => {
+    expect(getEndpointConfigError("", "")).toBeNull();
+    expect(getEndpointConfigError("https://ws.example.com", "https://api.example.com")).toBeNull();
+    expect(getEndpointConfigError("bogus", "")).toMatch(/Invalid VITE_WS_SERVER_URL/);
+    expect(getEndpointConfigError("", "bogus")).toMatch(/Invalid VITE_SERVER_URL/);
+  });
+});
+
+describe("wsUrlCandidates", () => {
+  it("returns only the same-origin candidate when nothing is configured", () => {
+    expect(wsUrlCandidates(httpsLocation, "", "")).toEqual(["wss://meet.example.com/ws"]);
+    expect(wsUrlCandidates(httpLocation, undefined, undefined)).toEqual([
+      "ws://localhost:5173/ws",
+    ]);
+  });
+
+  it("orders WS origin, same-origin, then API origin, de-duplicated", () => {
+    expect(
+      wsUrlCandidates(httpsLocation, "https://ws.example.com", "https://api.example.com"),
+    ).toEqual([
+      "wss://ws.example.com/ws",
+      "wss://meet.example.com/ws",
+      "wss://api.example.com/ws",
+    ]);
+    // WS unset: API origin is primary and not repeated as its own candidate.
+    expect(wsUrlCandidates(httpsLocation, "", "https://api.example.com")).toEqual([
+      "wss://api.example.com/ws",
+      "wss://meet.example.com/ws",
+    ]);
   });
 });
 

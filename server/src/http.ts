@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { toIceServers, type IceServer, type ServerConfig } from "./config.js";
+import { isOriginAllowed, toIceServers, type IceServer, type ServerConfig } from "./config.js";
 import { createMeteredTurnFetcher } from "./meteredTurn.js";
 import type { RoomRegistry } from "./rooms.js";
 
@@ -41,7 +41,6 @@ function decodeRoomId(raw: string): string | null {
  * CORS headers so browsers block the response.
  */
 export function createHttpHandler({ config, registry, fetchMeteredIceServers }: HttpHandlerDeps) {
-  const allowedOrigins = new Set(config.allowedOrigins);
   // A statically configured TURN relay wins; otherwise (when Metered is
   // configured) fresh Metered credentials are fetched per request and
   // advertised ahead of the public fallback list.
@@ -57,13 +56,13 @@ export function createHttpHandler({ config, registry, fetchMeteredIceServers }: 
     const pathname = url.pathname;
     const origin = req.headers.origin;
 
-    if (origin !== undefined && allowedOrigins.has(origin)) {
+    if (origin !== undefined && isOriginAllowed(origin, config.allowedOrigins)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
     }
 
     if (method === "OPTIONS") {
-      if (origin !== undefined && allowedOrigins.has(origin)) {
+      if (origin !== undefined && isOriginAllowed(origin, config.allowedOrigins)) {
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
         res.setHeader("Access-Control-Allow-Headers", "Content-Type");
         res.setHeader("Access-Control-Max-Age", "600");

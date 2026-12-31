@@ -79,6 +79,19 @@ describe("signaling upgrade and origin restriction", () => {
     await client.closed;
   });
 
+  it("accepts upgrades from origins matching a wildcard pattern and rejects non-matching ones", async () => {
+    const { port } = await startServer({ allowedOrigins: ["https://*.vercel.app"] });
+    const client = await connect(port, { origin: "https://meeting-git-feature.vercel.app" });
+    expect(client.ws.readyState).toBe(WebSocket.OPEN);
+    client.disconnect();
+    await client.closed;
+
+    expect(await upgradeStatus(port, { origin: "https://vercel.app" })).toBe(403);
+    expect(
+      await upgradeStatus(port, { origin: "https://vercel.app.evil.example.com" }),
+    ).toBe(403);
+  });
+
   it("rejects upgrades on paths other than /ws with 404", async () => {
     const { port } = await startServer();
     expect(await upgradeStatus(port, { path: "/socket" })).toBe(404);

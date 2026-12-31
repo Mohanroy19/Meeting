@@ -279,6 +279,17 @@ describe("CORS", () => {
     expect(noOrigin.headers.get("access-control-allow-origin")).toBeNull();
   });
 
+  it("emits CORS headers for origins matching a wildcard pattern", async () => {
+    const { baseUrl } = await start({ allowedOrigins: ["https://*.vercel.app"] });
+    const previewOrigin = "https://meeting-git-feature.vercel.app";
+
+    const allowed = await fetch(`${baseUrl}/health`, { headers: { Origin: previewOrigin } });
+    expect(allowed.headers.get("access-control-allow-origin")).toBe(previewOrigin);
+
+    const apex = await fetch(`${baseUrl}/health`, { headers: { Origin: "https://vercel.app" } });
+    expect(apex.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
   it("answers preflight requests with CORS headers only for allowed origins", async () => {
     const { baseUrl } = await start();
 

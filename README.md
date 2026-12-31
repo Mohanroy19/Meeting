@@ -324,6 +324,20 @@ Notes:
   ```
 - To confirm a call actually uses the relay, open `chrome://webrtc-internals` (Chrome/Edge) or `about:webrtc` (Firefox) during a call and check that a selected candidate pair includes a `relay` candidate, or test from a cellular network that previously could not connect.
 
+## Cross-network connectivity check
+
+When the app works on one network but not another (different Wi-Fi, mobile data, captive portal, ISP filtering), work through this list in order:
+
+1. **Required environment variables** (full tables in [Environment variables](#environment-variables) above): on Vercel set `SIGNALING_SERVER_URL` (REST proxy target) and `VITE_WS_SERVER_URL` (direct WebSocket origin), leaving `VITE_SERVER_URL` empty — or set `VITE_SERVER_URL` alone for the direct wiring. On the signaling server set `ALLOWED_ORIGINS` to the exact frontend origin; to also allow Vercel preview deployments add the opt-in pattern `https://*.vercel.app` (trusts every subdomain of `vercel.app` — only if previews must call the server directly).
+2. **Open the debug panel:** append `?debug=1` to the app URL (for example `https://meeting-yne6.vercel.app/?debug=1`; in local development the panel is always shown). It displays the resolved API base and WebSocket URL, any configuration error, and runs an HTTP probe (`GET /api/ice-servers`) plus a WebSocket probe — hit **Run check** after changing networks.
+3. **Test on two distinct networks:** first on your home/office Wi-Fi (baseline: HTTP probe `HTTP 200`, WebSocket probe `connected`), then on a mobile hotspot or a different Wi-Fi. Compare the panel results:
+   - *Configuration shows an `Invalid VITE_…` error* → fix the named env var on Vercel and redeploy (values are baked in at build time).
+   - *HTTP probe fails but the same URL works in a desktop browser* → the network blocks the API host/port; try the other wiring (same-origin proxy vs direct) or a different network.
+   - *HTTP probe passes but WebSocket probe stays `reconnecting`/`failed`* → check `VITE_WS_SERVER_URL` points at the signaling server (not the Vercel host — Vercel cannot proxy WebSocket upgrades) and that the exact browser origin is in the server's `ALLOWED_ORIGINS`.
+   - *Both probes pass but a peer tile shows "Reconnecting…" with video frozen* → signaling is healthy; that is the media path (NAT/TURN), not this checklist — see [TURN setup](#turn-setup) (own relay via `TURN_*` or `METERED_TURN_*`).
+
+There is no analytics/Sentry in the client, so ad-blocker or content-filter `ERR_BLOCKED_BY_CLIENT` noise never blocks room creation or joining; if a browser extension blocks requests, the debug panel's HTTP/WS probes show the real first-party failure instead.
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |

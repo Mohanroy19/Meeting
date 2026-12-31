@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  SIGNALING_CONNECT_TIMEOUT_MS,
   SIGNALING_RECONNECT_DELAYS_MS,
   SignalingClient,
   type SignalingCloseInfo,
+  type SignalingConnectionState,
 } from "../src/call/signaling";
 import {
   parseServerMessage,
@@ -55,15 +57,25 @@ class FakeWebSocket {
   }
 }
 
-function setup(options: { url?: string; withMalformedHandler?: boolean } = {}) {
+function setup(
+  options: {
+    url?: string;
+    urls?: readonly string[];
+    connectTimeoutMs?: number;
+    reconnectDelaysMs?: readonly number[];
+    withMalformedHandler?: boolean;
+  } = {},
+) {
   FakeWebSocket.instances = [];
   const messages: ServerMessage[] = [];
   const closes: SignalingCloseInfo[] = [];
   const malformed: unknown[] = [];
+  const states: SignalingConnectionState[] = [];
   const client = new SignalingClient(
     {
       onMessage: (message) => messages.push(message),
       onClose: (info) => closes.push(info),
+      onConnectionStateChange: (state) => states.push(state),
       ...(options.withMalformedHandler === false
         ? {}
         : { onMalformedMessage: (raw: unknown) => malformed.push(raw) }),
@@ -71,10 +83,17 @@ function setup(options: { url?: string; withMalformedHandler?: boolean } = {}) {
     {
       WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
       ...(options.url === undefined ? {} : { url: options.url }),
+      ...(options.urls === undefined ? {} : { urls: options.urls }),
+      ...(options.connectTimeoutMs === undefined
+        ? {}
+        : { connectTimeoutMs: options.connectTimeoutMs }),
+      ...(options.reconnectDelaysMs === undefined
+        ? {}
+        : { reconnectDelaysMs: options.reconnectDelaysMs }),
     },
   );
   const socket = FakeWebSocket.instances[0];
-  return { client, socket, messages, closes, malformed };
+  return { client, socket, messages, closes, malformed, states };
 }
 
 const JOIN: ClientMessage = { type: "join", roomId: "AbCdEfGhIjKlMnOpQrStUv", name: "Ada" };
@@ -383,6 +402,101 @@ describe("SignalingClient: close semantics", () => {
 
     socket.simulateClose(1000, "Left");
     expect(closes).toEqual([{ code: 1000, reason: "Left", expected: true }]);
+  });
+});
+
+describe("SignalingClient: connect timeout, states, and candidate cycling", () => {
+  it("abandons a hung CONNECTING socket at the timeout and retries, reported as reconnecting", () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket, closes, states } = setup({
+        url: "ws://primary/ws",
+        connectTimeoutMs: 5_000,
+      });
+      expect(client.send(JOIN)).toBe(true);
+      expect(client.connectionState).toBe("connecting");
+
+      // Handshake hangs (no open, no close) past the connect timeout.
+      vi.advanceTimersByTime(5_000);
+      expect(socket.closeCalls).toHaveLength(1);
+      expect(client.connectionState).toBe("reconnecting");
+      expect(states).toEqual(["reconnecting"]);
+      expect(closes).toEqual([]);
+
+      // The browser's own late close event for the timed-out socket is ignored.
+      socket.simulateClose(1006, "late");
+      expect(FakeWebSocket.instances).toHaveLength(1);
+
+      // Backoff retry connects and flushes the queued join.
+      vi.advanceTimersByTime(SIGNALING_RECONNECT_DELAYS_MS[0]);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const retrySocket = FakeWebSocket.instances[1];
+      retrySocket.simulateOpen();
+      expect(retrySocket.sent).toEqual([JSON.stringify(JOIN)]);
+      expect(states).toEqual(["reconnecting", "connected"]);
+      expect(client.connectionState).toBe("connected");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports connected on open and closed after an intentional leave", () => {
+    const { client, socket, states } = setup({ url: "ws://test/ws" });
+    socket.simulateOpen();
+    expect(states).toEqual(["connected"]);
+    client.leave();
+    socket.simulateClose(1000, "Left");
+    expect(states).toEqual(["connected", "closed"]);
+    expect(client.connectionState).toBe("closed");
+  });
+
+  it("reports failed after exhausting a shortened reconnect schedule", () => {
+    vi.useFakeTimers();
+    try {
+      const { socket, closes, states } = setup({
+        url: "ws://test/ws",
+        reconnectDelaysMs: [10, 20],
+        connectTimeoutMs: 0,
+      });
+      socket.simulateClose(1006, "");
+      vi.advanceTimersByTime(10);
+      FakeWebSocket.instances[1].simulateClose(1006, "");
+      vi.advanceTimersByTime(20);
+      FakeWebSocket.instances[2].simulateClose(1006, "still down");
+      expect(states).toEqual(["reconnecting", "failed"]);
+      expect(closes).toEqual([{ code: 1006, reason: "still down", expected: false }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cycles pre-open retries across candidate URLs and connects via the secondary", () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket, states } = setup({
+        urls: ["ws://primary/ws", "ws://secondary/ws"],
+        connectTimeoutMs: 0,
+      });
+      expect(socket.url).toBe("ws://primary/ws");
+      expect(client.url).toBe("ws://primary/ws");
+      expect(client.send(JOIN)).toBe(true);
+
+      socket.simulateClose(1006, "");
+      vi.advanceTimersByTime(SIGNALING_RECONNECT_DELAYS_MS[0]);
+
+      const retrySocket = FakeWebSocket.instances[1];
+      expect(retrySocket.url).toBe("ws://secondary/ws");
+      expect(client.url).toBe("ws://secondary/ws");
+      retrySocket.simulateOpen();
+      expect(retrySocket.sent).toEqual([JSON.stringify(JOIN)]);
+      expect(states).toEqual(["reconnecting", "connected"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the documented default connect timeout", () => {
+    expect(SIGNALING_CONNECT_TIMEOUT_MS).toBe(10_000);
   });
 });
 
