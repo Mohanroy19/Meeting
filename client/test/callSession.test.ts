@@ -175,6 +175,10 @@ class FakePeerLink implements PeerLinkLike {
     this.addedLocalTracks.push({ kind, track, stream });
   }
 
+  getDiagnostics(): string {
+    return "ICE disconnected; local candidates: host 1; remote candidates: srflx 1, relay 0";
+  }
+
   destroy(): void {
     this.destroyed += 1;
     this.isDestroyed = true;
@@ -485,6 +489,10 @@ describe("CallSession: mesh peers", () => {
 
     l.setStatus("lost");
     expect(harness.session.getSnapshot().status).toBe("lost");
+
+    // The lost notice carries the link's ICE diagnostics for troubleshooting.
+    expect(harness.session.getSnapshot().notice).toContain("Connection to Linus was lost");
+    expect(harness.session.getSnapshot().notice).toContain("ICE disconnected");
 
     // Remote streams are tracked per peer id.
     expect(harness.session.getSnapshot().peerStreams.p2).toBe(g.remoteStream);

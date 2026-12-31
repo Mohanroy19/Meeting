@@ -64,6 +64,24 @@ function serializeCandidate(candidate: RTCIceCandidate): IceCandidateData {
   return data;
 }
 
+function countCandidateType(counts: Map<string, number>, candidate: string): void {
+  const match = /\btyp\s+(\S+)/i.exec(candidate);
+  if (match !== null) counts.set(match[1], (counts.get(match[1]) ?? 0) + 1);
+}
+
+function formatCandidateCounts(counts: Map<string, number>): string {
+  if (counts.size === 0) return "none";
+  const order = ["host", "srflx", "relay", "prflx"];
+  const keys = [...counts.keys()].sort((a, b) => {
+    const rank = (key: string): number => {
+      const index = order.indexOf(key.toLowerCase());
+      return index === -1 ? order.length : index;
+    };
+    return rank(a) - rank(b);
+  });
+  return keys.map((key) => `${key} ${counts.get(key)}`).join(", ");
+}
+
 function candidateInit(candidate: IceCandidateData): RTCIceCandidateInit {
   return {
     candidate: candidate.candidate,
@@ -106,6 +124,11 @@ export class PeerLink {
   private restartRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private restartRetryAttempts = 0;
   private destroyed = false;
+  /** ICE candidate types seen locally/remotely, for connection-failure diagnostics. */
+  private readonly localCandidateTypes = new Map<string, number>();
+  private readonly remoteCandidateTypes = new Map<string, number>();
+  private lastIceState = "new";
+  private lastConnectionState = "new";
 
   constructor(options: PeerLinkOptions) {
     this.options = options;
@@ -126,6 +149,7 @@ export class PeerLink {
     };
     this.pc.onicecandidate = (event: RTCPeerConnectionIceEvent) => {
       if (this.destroyed || event.candidate === null || event.candidate === undefined) return;
+      countCandidateType(this.localCandidateTypes, event.candidate.candidate);
       this.options.sendIceCandidate(serializeCandidate(event.candidate));
     };
     this.pc.onconnectionstatechange = () => {
@@ -208,9 +232,25 @@ export class PeerLink {
     });
   }
 
+  /**
+   * One-line ICE diagnostics for diagnosing a lost link: last ICE/connection
+   * states plus how many local/remote candidates of each type (host, srflx,
+   * relay) were ever seen. E.g. `relay 0` on both sides with srflx present
+   * means TURN is unreachable; host candidates present but ICE failing on
+   * the same LAN points at firewall/client-isolation blocking.
+   */
+  getDiagnostics(): string {
+    return (
+      `ICE ${this.lastIceState}, connection ${this.lastConnectionState}; ` +
+      `local candidates: ${formatCandidateCounts(this.localCandidateTypes)}; ` +
+      `remote candidates: ${formatCandidateCounts(this.remoteCandidateTypes)}`
+    );
+  }
+
   /** Queue a remote ICE candidate until the remote description is in place. */
   addRemoteCandidate(candidate: IceCandidateData): void {
     if (this.destroyed) return;
+    countCandidateType(this.remoteCandidateTypes, candidate.candidate);
     this.enqueue(async () => {
       if (this.pc.remoteDescription === null) {
         this.pendingCandidates.push(candidate);
@@ -491,6 +531,8 @@ export class PeerLink {
 
   private handleStateChange(): void {
     if (this.destroyed) return;
+    this.lastIceState = String(this.pc.iceConnectionState ?? "unknown");
+    this.lastConnectionState = String(this.pc.connectionState ?? "unknown");
     const signal = signalFromPeerStates(this.pc.connectionState, this.pc.iceConnectionState);
     if (signal === "connected") this.restartInFlight = false;
     this.recovery.update(signal);

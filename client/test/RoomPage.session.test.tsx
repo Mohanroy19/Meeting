@@ -147,6 +147,10 @@ class FakePeerLink implements PeerLinkLike {
 
   addLocalTrack(_kind: string, _track: MediaStreamTrack, _stream: MediaStream): void {}
 
+  getDiagnostics(): string {
+    return "";
+  }
+
   destroy(): void {
     this.destroyed += 1;
     this.isDestroyed = true;

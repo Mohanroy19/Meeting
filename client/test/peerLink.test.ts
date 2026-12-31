@@ -197,6 +197,32 @@ describe("PeerLink: initiator negotiation", () => {
     expect(pc.remoteDescriptionsSet.map((d) => d.sdp)).toEqual(["v=0 answer-1", "v=0 answer-2"]);
   });
 
+  it("reports ICE diagnostics with local and remote candidate-type counts", async () => {
+    const { link, pc } = createHarness({ role: "initiator", localStream: avStream() });
+    await flushMicrotasks();
+
+    pc.emitIceCandidate(
+      new FakeIceCandidate({ candidate: "candidate:1 1 udp 2122260223 192.168.1.5 5000 typ host" }),
+    );
+    pc.emitIceCandidate(
+      new FakeIceCandidate({
+        candidate: "candidate:2 1 udp 1686052607 203.0.113.9 5000 typ srflx raddr 192.168.1.5",
+      }),
+    );
+    link.addRemoteCandidate({
+      candidate: "candidate:3 1 udp 2122194687 192.168.1.9 6000 typ host",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    });
+    pc.setIceConnectionState("disconnected");
+    await flushMicrotasks();
+
+    const diagnostics = link.getDiagnostics();
+    expect(diagnostics).toContain("ICE disconnected");
+    expect(diagnostics).toContain("local candidates: host 1, srflx 1");
+    expect(diagnostics).toContain("remote candidates: host 1");
+  });
+
   it("attaches a camera acquired mid-call to the recvonly transceiver and sends a fresh offer", async () => {
     const stream = new FakeMediaStream([new FakeMediaStreamTrack("audio")]);
     const { link, pc, calls } = createHarness({ role: "initiator", localStream: stream });

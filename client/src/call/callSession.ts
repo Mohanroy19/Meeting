@@ -113,6 +113,8 @@ export interface PeerLinkLike {
   updateIceServers(iceServers: RTCIceServer[]): void;
   /** Attach a camera/microphone track acquired mid-call and renegotiate. */
   addLocalTrack(kind: MediaKind, track: MediaStreamTrack, stream: MediaStream): void;
+  /** One-line ICE diagnostics shown to the user when this link is lost. */
+  getDiagnostics(): string;
   destroy(): void;
 }
 
@@ -901,10 +903,19 @@ export class CallSession {
 
   private updatePeerStatus(peerId: string, status: CallStatus): void {
     const nextStatuses = { ...this.snapshot.peerStatuses, [peerId]: status };
+    let notice = this.snapshot.notice;
+    if (status === "lost") {
+      const peer = this.snapshot.peers.find((candidate) => candidate.id === peerId);
+      const diagnostics = this.links.get(peerId)?.getDiagnostics() ?? "";
+      notice =
+        `Connection to ${peer?.name ?? "a participant"} was lost` +
+        (diagnostics.length > 0 ? ` (${diagnostics}).` : ".");
+    }
     this.update({
       ...this.snapshot,
       peerStatuses: nextStatuses,
       status: aggregateStatus(this.snapshot.peers, nextStatuses),
+      notice,
     });
   }
 
