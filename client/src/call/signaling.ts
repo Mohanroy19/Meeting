@@ -9,12 +9,14 @@ const WS_OPEN = 1;
 /**
  * Bounded reconnect policy for failures that happen *before* the first
  * successful open (e.g. signaling server cold-starting or briefly
- * unreachable): retry with doubling delays (1s, 2s, 4s), then give up and
- * report the close exactly once. Once a socket has opened, closes are
- * reported immediately — the session layer owns recovery from there, and a
- * silent reconnect would lose the server-side join.
+ * unreachable): retry with growing delays totalling ~55s, then give up and
+ * report the close exactly once. The window must outlast a free-tier
+ * cold start, which can take ~50s before the server accepts connections.
+ * Once a socket has opened, closes are reported immediately — the session
+ * layer owns recovery from there, and a silent reconnect would lose the
+ * server-side join.
  */
-export const SIGNALING_RECONNECT_DELAYS_MS = [1000, 2000, 4000] as const;
+export const SIGNALING_RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 10000, 15000, 15000] as const;
 
 export interface SignalingCloseInfo {
   code: number;

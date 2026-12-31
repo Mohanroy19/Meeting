@@ -1,6 +1,14 @@
 import { getIceServers as fetchIceServersFromApi } from "../lib/api";
 import type { CallStatus, RecoveryRole } from "./callState";
-import { deriveMediaState, setTrackEnabled, stopAllTracks, type MediaKind } from "./media";
+import {
+  acquireTrack as acquireTrackFromMedia,
+  deriveMediaState,
+  getTrack,
+  setTrackEnabled,
+  stopAllTracks,
+  type AcquiredTrack,
+  type MediaKind,
+} from "./media";
 import { PeerLink, type PeerLinkOptions } from "./peerLink";
 import type {
   ChatMessage,
@@ -103,6 +111,8 @@ export interface PeerLinkLike {
   handleRestartRequest(): void;
   retry(): void;
   updateIceServers(iceServers: RTCIceServer[]): void;
+  /** Attach a camera/microphone track acquired mid-call and renegotiate. */
+  addLocalTrack(kind: MediaKind, track: MediaStreamTrack, stream: MediaStream): void;
   destroy(): void;
 }
 
@@ -123,6 +133,9 @@ export interface CallSessionOptions {
   /** Test seams. */
   createSignaling?: (handlers: SignalingHandlers) => SignalingLike;
   fetchIceServers?: () => Promise<RTCIceServer[]>;
+  /** On-demand single-device acquisition used when Start video/Unmute is clicked without a track. */
+  acquireLocalTrack?: (kind: MediaKind) => Promise<AcquiredTrack>;
+  createMediaStream?: () => MediaStream;
   createPeerLink?: (options: PeerLinkOptions) => PeerLinkLike;
   windowTarget?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
 }
@@ -216,6 +229,9 @@ export class CallSession {
   private readonly hostToken: string | null;
   private readonly createPeerLinkImpl: (options: PeerLinkOptions) => PeerLinkLike;
   private readonly fetchIceServersImpl: () => Promise<RTCIceServer[]>;
+  private readonly acquireLocalTrackImpl: (kind: MediaKind) => Promise<AcquiredTrack>;
+  private readonly createMediaStreamImpl: () => MediaStream;
+  private readonly acquiringTracks = new Set<MediaKind>();
   private readonly windowTarget: Pick<Window, "addEventListener" | "removeEventListener"> | null;
 
   private readonly listeners = new Set<(snapshot: SessionSnapshot) => void>();
@@ -252,6 +268,8 @@ export class CallSession {
     this.localStream = options.localStream;
     this.createPeerLinkImpl = options.createPeerLink ?? ((linkOptions) => new PeerLink(linkOptions));
     this.fetchIceServersImpl = options.fetchIceServers ?? fetchIceServersFromApi;
+    this.acquireLocalTrackImpl = options.acquireLocalTrack ?? ((kind) => acquireTrackFromMedia(kind));
+    this.createMediaStreamImpl = options.createMediaStream ?? (() => new MediaStream());
     this.windowTarget =
       options.windowTarget === undefined
         ? typeof window !== "undefined"
@@ -356,7 +374,12 @@ export class CallSession {
     const hadTrack = setTrackEnabled(this.localStream, kind, true);
     const mediaState = deriveMediaState(this.localStream);
     this.update({ ...this.snapshot, prompt: null, mediaState });
-    if (hadTrack && this.admitted) this.sendMediaState();
+    if (hadTrack) {
+      if (this.admitted) this.sendMediaState();
+    } else {
+      // No track was acquired in the lobby (e.g. device was busy) — get one now.
+      void this.acquireAndAttach(kind);
+    }
   }
 
   /** Decline an "ask to unmute / turn on camera" prompt; the device stays off. */
@@ -964,7 +987,16 @@ export class CallSession {
 
   private updateTrack(kind: MediaKind, enabled: boolean): boolean {
     if (this.finished) return false;
-    if (!setTrackEnabled(this.localStream, kind, enabled)) return false;
+    const existing = getTrack(this.localStream, kind);
+    const hasLiveTrack = existing !== null && existing.readyState !== "ended";
+    if (!hasLiveTrack || !setTrackEnabled(this.localStream, kind, enabled)) {
+      // No live track (joined audio-only / receive-only because the device
+      // was busy or denied in the lobby): turning the device on now means
+      // acquiring it on demand and attaching it to every peer link.
+      if (!enabled || this.acquiringTracks.has(kind)) return false;
+      void this.acquireAndAttach(kind);
+      return true;
+    }
     const mediaState = deriveMediaState(this.localStream);
     if (
       mediaState.audioEnabled === this.snapshot.mediaState.audioEnabled &&
@@ -975,6 +1007,66 @@ export class CallSession {
     this.update({ ...this.snapshot, mediaState });
     if (this.admitted) this.sendMediaState();
     return true;
+  }
+
+  /**
+   * Acquire a camera/microphone track mid-call, add it to the local stream,
+   * and attach it to every peer link (which renegotiates). On failure the
+   * returned notice explains why (e.g. still in use by another app).
+   */
+  private async acquireAndAttach(kind: MediaKind): Promise<void> {
+    if (this.finished || this.acquiringTracks.has(kind)) return;
+    this.acquiringTracks.add(kind);
+    try {
+      const { track, notice } = await this.acquireLocalTrackImpl(kind);
+      if (track === null) {
+        if (!this.finished) {
+          this.update({
+            ...this.snapshot,
+            notice:
+              notice ??
+              (kind === "video"
+                ? "The camera couldn't be started — it may be in use by another app."
+                : "The microphone couldn't be started — it may be in use by another app."),
+          });
+        }
+        return;
+      }
+      if (this.finished) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore already-stopped tracks.
+        }
+        return;
+      }
+      if (this.localStream === null) this.localStream = this.createMediaStreamImpl();
+      // Drop any ended track of this kind so getTrack() finds the live one.
+      for (const existing of this.localStream.getTracks()) {
+        if (existing.kind === kind && existing.readyState === "ended") {
+          this.localStream.removeTrack(existing);
+        }
+      }
+      if (getTrack(this.localStream, kind) !== track) this.localStream.addTrack(track);
+      for (const link of this.links.values()) {
+        if (!link.isDestroyed) link.addLocalTrack(kind, track, this.localStream);
+      }
+      const mediaState = deriveMediaState(this.localStream);
+      this.update({ ...this.snapshot, localStream: this.localStream, mediaState, notice: null });
+      if (this.admitted) this.sendMediaState();
+    } catch {
+      if (!this.finished) {
+        this.update({
+          ...this.snapshot,
+          notice:
+            kind === "video"
+              ? "The camera couldn't be started — it may be in use by another app."
+              : "The microphone couldn't be started — it may be in use by another app.",
+        });
+      }
+    } finally {
+      this.acquiringTracks.delete(kind);
+    }
   }
 
   private sendMediaState(): void {

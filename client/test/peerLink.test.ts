@@ -197,6 +197,27 @@ describe("PeerLink: initiator negotiation", () => {
     expect(pc.remoteDescriptionsSet.map((d) => d.sdp)).toEqual(["v=0 answer-1", "v=0 answer-2"]);
   });
 
+  it("attaches a camera acquired mid-call to the recvonly transceiver and sends a fresh offer", async () => {
+    const stream = new FakeMediaStream([new FakeMediaStreamTrack("audio")]);
+    const { link, pc, calls } = createHarness({ role: "initiator", localStream: stream });
+    await flushMicrotasks();
+    link.handleAnswer("v=0 answer-1");
+    await flushMicrotasks();
+    expect(pc.signalingState).toBe("stable");
+
+    const video = new FakeMediaStreamTrack("video");
+    const acquiredStream = new FakeMediaStream([video]);
+    link.addLocalTrack("video", video as unknown as MediaStreamTrack, acquiredStream as unknown as MediaStream);
+    await flushMicrotasks();
+
+    expect(pc.log).toContain("replaceTrack:video");
+    expect(pc.transceivers.find((t) => t.kind === "video")?.direction).toBe("sendrecv");
+    expect(pc.transceivers.find((t) => t.kind === "video")?.sender.track).toBe(video);
+    expect(calls.offers).toEqual(["v=0 fake-offer-1", "v=0 fake-offer-2"]);
+    expect(pc.createOfferCalls).toEqual([undefined, undefined]);
+    expect(calls.errors).toEqual([]);
+  });
+
   it("ignores incoming offers on the initiator link", async () => {
     const { link, pc, calls } = createHarness({ role: "initiator", localStream: avStream() });
     await flushMicrotasks();
@@ -364,6 +385,29 @@ describe("PeerLink: answerer negotiation", () => {
     expect(pc.addedTracks).toHaveLength(2);
     expect(calls.answers).toEqual(["v=0 fake-answer-1", "v=0 fake-answer-2"]);
     expect(pc.signalingState).toBe("stable");
+    expect(calls.errors).toEqual([]);
+  });
+
+  it("adds a camera acquired mid-call, asks the initiator to renegotiate, and never duplicates it", async () => {
+    const stream = new FakeMediaStream([new FakeMediaStreamTrack("audio")]);
+    const { link, pc, calls } = createHarness({ role: "answerer", localStream: stream });
+    link.handleOffer("v=0 host-offer-1");
+    await flushMicrotasks();
+    expect(pc.addedTracks.map((entry) => entry.track.kind)).toEqual(["audio"]);
+
+    const video = new FakeMediaStreamTrack("video");
+    const acquiredStream = new FakeMediaStream([video]);
+    link.addLocalTrack("video", video as unknown as MediaStreamTrack, acquiredStream as unknown as MediaStream);
+    await flushMicrotasks();
+
+    expect(pc.addedTracks.map((entry) => entry.track.kind)).toEqual(["audio", "video"]);
+    expect(calls.restartRequests).toBe(1);
+
+    // The initiator's renegotiation offer answers with the new track attached once.
+    link.handleOffer("v=0 host-restart-offer");
+    await flushMicrotasks();
+    expect(pc.addedTracks.map((entry) => entry.track.kind)).toEqual(["audio", "video"]);
+    expect(calls.answers).toEqual(["v=0 fake-answer-1", "v=0 fake-answer-2"]);
     expect(calls.errors).toEqual([]);
   });
 
@@ -770,6 +814,29 @@ describe("PeerLink: connection recovery", () => {
 
     await vi.advanceTimersByTimeAsync(3_000);
     link.handleRestartRequest();
+    await flushMicrotasks();
+    expect(calls.offers).toHaveLength(3);
+    expect(pc.createOfferCalls[2]).toEqual({ iceRestart: true });
+    expect(calls.errors).toEqual([]);
+  });
+
+  it("retries a throttled restart-request automatically instead of dropping it", async () => {
+    const { link, pc, calls } = await initiatorConnected();
+
+    link.handleRestartRequest();
+    await flushMicrotasks();
+    expect(calls.offers).toHaveLength(2);
+
+    link.handleAnswer("v=0 restart-answer");
+    await flushMicrotasks();
+    expect(pc.signalingState).toBe("stable");
+
+    // Within the 3 s throttle: previously dropped with no later attempt.
+    link.handleRestartRequest();
+    await flushMicrotasks();
+    expect(calls.offers).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(3_000);
     await flushMicrotasks();
     expect(calls.offers).toHaveLength(3);
     expect(pc.createOfferCalls[2]).toEqual({ iceRestart: true });

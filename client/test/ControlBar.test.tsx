@@ -76,7 +76,7 @@ describe("ControlBar", () => {
     );
   });
 
-  it("disables toggles for devices that were not acquired", async () => {
+  it("keeps toggles enabled for devices not yet acquired so clicking acquires them on demand", async () => {
     const user = userEvent.setup();
     const { props } = setup({
       mediaState: { audioEnabled: false, videoEnabled: false },
@@ -86,29 +86,29 @@ describe("ControlBar", () => {
 
     const audio = screen.getByRole("button", { name: "Unmute microphone" });
     const video = screen.getByRole("button", { name: "Turn on camera" });
-    expect(audio).toBeDisabled();
+    expect(audio).toBeEnabled();
     expect(audio).toHaveAttribute("aria-pressed", "true");
-    expect(video).toBeDisabled();
+    expect(video).toBeEnabled();
     expect(video).toHaveAttribute("aria-pressed", "true");
 
     await user.click(audio);
     await user.click(video);
-    expect(props.onToggleAudio).not.toHaveBeenCalled();
-    expect(props.onToggleVideo).not.toHaveBeenCalled();
+    expect(props.onToggleAudio).toHaveBeenCalledTimes(1);
+    expect(props.onToggleVideo).toHaveBeenCalledTimes(1);
 
     // Leave always stays available.
     await user.click(screen.getByRole("button", { name: "Leave" }));
     expect(props.onLeave).toHaveBeenCalledTimes(1);
   });
 
-  it("disables only the missing device", () => {
+  it("keeps the missing device's toggle enabled independently", () => {
     setup({
       mediaState: { audioEnabled: true, videoEnabled: false },
       hasAudio: true,
       hasVideo: false,
     });
     expect(screen.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeEnabled();
   });
 
   it("locks and labels a force-muted microphone and camera until the lock clears", async () => {

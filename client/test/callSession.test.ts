@@ -168,6 +168,13 @@ class FakePeerLink implements PeerLinkLike {
     this.iceServerUpdates.push(iceServers);
   }
 
+  readonly addedLocalTracks: Array<{ kind: string; track: MediaStreamTrack; stream: MediaStream }> =
+    [];
+
+  addLocalTrack(kind: string, track: MediaStreamTrack, stream: MediaStream): void {
+    this.addedLocalTracks.push({ kind, track, stream });
+  }
+
   destroy(): void {
     this.destroyed += 1;
     this.isDestroyed = true;
@@ -1274,13 +1281,54 @@ describe("CallSession: local media state", () => {
     expect(count).toBe(before + 2);
   });
 
-  it("reports missing or ended tracks as unavailable and refuses toggles", () => {
-    const empty = setup({ withTracks: false });
+  it("reports missing or ended tracks as unavailable; enabling acquires the device on demand", async () => {
+    const acquireLocalTrack = vi.fn(async () => ({
+      track: null,
+      notice: "The camera couldn't be started — it may be in use by another app.",
+    }));
+    const empty = setup({ withTracks: false, acquireLocalTrack });
     expect(empty.session.hasTrack("audio")).toBe(false);
-    expect(empty.session.setAudioEnabled(true)).toBe(false);
-    expect(empty.session.toggleVideo()).toBe(false);
+
+    // Start video with no camera track: acquisition begins (and reports why it failed).
+    expect(empty.session.toggleVideo()).toBe(true);
+    await flushMicrotasks();
+    expect(acquireLocalTrack).toHaveBeenCalledWith("video");
+    expect(empty.session.getSnapshot().notice).toBe(
+      "The camera couldn't be started — it may be in use by another app.",
+    );
+    expect(empty.session.getSnapshot().mediaState.videoEnabled).toBe(false);
 
     harness.audio.readyState = "ended";
     expect(harness.session.hasTrack("audio")).toBe(false);
+  });
+
+  it("acquires a camera mid-call, attaches it to peers, and signals media-state", async () => {
+    const video = new FakeMediaStreamTrack("video");
+    const empty = setup({
+      withTracks: false,
+      acquireLocalTrack: async () => ({ track: video as unknown as MediaStreamTrack, notice: null }),
+      createMediaStream: () => new FakeMediaStream() as unknown as MediaStream,
+    });
+    const me = self("p1", "Ada", "host");
+    await empty.emit(
+      joined(me, [peer("p1", "Ada", "host"), peer("p2", "Grace")]),
+    );
+    const link = empty.linkFor("p2");
+    const before = empty.signaling.sent.length;
+
+    expect(empty.session.toggleVideo()).toBe(true);
+    await flushMicrotasks();
+
+    expect(empty.session.hasTrack("video")).toBe(true);
+    expect(empty.session.getSnapshot().mediaState.videoEnabled).toBe(true);
+    expect(empty.session.getSnapshot().localStream?.getVideoTracks()).toContain(video);
+    expect(link.addedLocalTracks).toEqual([
+      { kind: "video", track: video, stream: empty.session.getSnapshot().localStream },
+    ]);
+    expect(empty.signaling.sent.slice(before)).toContainEqual({
+      type: "media-state",
+      audioEnabled: false,
+      videoEnabled: true,
+    });
   });
 });

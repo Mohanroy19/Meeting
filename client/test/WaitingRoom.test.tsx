@@ -114,15 +114,15 @@ describe("WaitingRoom", () => {
     expect(within(tile).getByTestId("camera-off-placeholder")).toBeInTheDocument();
   });
 
-  it("disables toggles when no local tracks were acquired", () => {
+  it("keeps toggles enabled when no local tracks were acquired (clicking acquires on demand)", () => {
     setup({
       localStream: null,
       selfMediaState: { audioEnabled: false, videoEnabled: false },
       hasAudio: false,
       hasVideo: false,
     });
-    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeEnabled();
     expect(screen.getByTestId("camera-off-placeholder")).toBeInTheDocument();
   });
 

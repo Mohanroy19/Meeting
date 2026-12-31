@@ -145,6 +145,8 @@ class FakePeerLink implements PeerLinkLike {
 
   updateIceServers(_iceServers: RTCIceServer[]): void {}
 
+  addLocalTrack(_kind: string, _track: MediaStreamTrack, _stream: MediaStream): void {}
+
   destroy(): void {
     this.destroyed += 1;
     this.isDestroyed = true;

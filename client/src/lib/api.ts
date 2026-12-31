@@ -43,24 +43,50 @@ interface JsonResult {
   body: unknown;
 }
 
-async function fetchJson(path: string, init?: RequestInit): Promise<JsonResult> {
-  let response: Response;
-  try {
-    response = await fetch(apiUrl(path), {
-      ...init,
-      headers: { Accept: "application/json", ...(init?.headers ?? {}) },
-    });
-  } catch {
-    throw new ApiError("network", API_ERROR_MESSAGES.network);
-  }
+/**
+ * Retry delays for transient failures (network error, or 502/504 from the
+ * hosting proxy while the signaling server is cold-starting). The window
+ * must outlast a free-tier cold start, which can take ~50s; each attempt
+ * itself also waits on the server/proxy, so total elapsed time is longer.
+ */
+export const API_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 10000] as const;
 
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
+/** Status codes that mean "upstream not reachable yet", not a real answer. */
+const RETRYABLE_STATUSES = new Set([502, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchJson(path: string, init?: RequestInit): Promise<JsonResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    const delay = API_RETRY_DELAYS_MS[attempt];
+    let response: Response;
+    try {
+      response = await fetch(apiUrl(path), {
+        ...init,
+        headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+      });
+    } catch {
+      if (delay !== undefined) {
+        await sleep(delay);
+        continue;
+      }
+      throw new ApiError("network", API_ERROR_MESSAGES.network);
+    }
+    if (delay !== undefined && RETRYABLE_STATUSES.has(response.status)) {
+      await sleep(delay);
+      continue;
+    }
+
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    return { status: response.status, body };
   }
-  return { status: response.status, body };
 }
 
 export interface CreatedRoom {

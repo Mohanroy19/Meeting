@@ -144,6 +144,48 @@ export async function acquireLocalMedia(
   };
 }
 
+export interface AcquiredTrack {
+  /** The live acquired track, or null when acquisition failed. */
+  track: MediaStreamTrack | null;
+  /** Human-readable explanation when acquisition failed, else null. */
+  notice: string | null;
+}
+
+/**
+ * Acquire a single audio or video track on demand (e.g. clicking
+ * "Start video" in a call that joined audio-only because the camera was
+ * busy in the lobby). Never throws: failures come back as a null track
+ * plus a notice suitable for display.
+ */
+export async function acquireTrack(
+  kind: MediaKind,
+  environment: MediaEnvironment = defaultEnvironment(),
+): Promise<AcquiredTrack> {
+  const { isSecureContext, mediaDevices } = environment;
+  if (!isSecureContext || mediaDevices === undefined || typeof mediaDevices.getUserMedia !== "function") {
+    return { track: null, notice: INSECURE_CONTEXT_NOTICE };
+  }
+  try {
+    const stream = await mediaDevices.getUserMedia(kind === "video" ? { video: true } : { audio: true });
+    const track = getTrack(stream, kind);
+    if (track === null || track.readyState === "ended") {
+      return {
+        track: null,
+        notice:
+          kind === "video"
+            ? "The camera couldn't be started — it may be in use by another app."
+            : "The microphone couldn't be started — it may be in use by another app.",
+      };
+    }
+    return { track, notice: null };
+  } catch (error) {
+    return {
+      track: null,
+      notice: kind === "video" ? cameraFailureReason(error) : microphoneFailureReason(error),
+    };
+  }
+}
+
 /** First track of the requested kind, or null. */
 export function getTrack(stream: MediaStream | null, kind: MediaKind): MediaStreamTrack | null {
   if (stream === null) return null;

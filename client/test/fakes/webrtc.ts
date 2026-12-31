@@ -83,7 +83,12 @@ export class FakeIceCandidate {
 export interface FakeTransceiver {
   kind: MediaKind;
   direction: string;
+  stopped: boolean;
   receiver: { track: FakeMediaStreamTrack };
+  sender: {
+    track: FakeMediaStreamTrack | null;
+    replaceTrack: (track: FakeMediaStreamTrack | null) => Promise<void>;
+  };
 }
 
 /**
@@ -136,10 +141,22 @@ export class FakeRTCPeerConnection {
     const transceiver: FakeTransceiver = {
       kind,
       direction: init?.direction ?? "sendrecv",
+      stopped: false,
       receiver: { track: new FakeMediaStreamTrack(kind) },
+      sender: {
+        track: null,
+        replaceTrack: async (track: FakeMediaStreamTrack | null) => {
+          this.log.push(`replaceTrack:${kind}`);
+          transceiver.sender.track = track;
+        },
+      },
     };
     this.transceivers.push(transceiver);
     return transceiver;
+  }
+
+  getTransceivers(): FakeTransceiver[] {
+    return [...this.transceivers];
   }
 
   async createOffer(options?: RTCOfferOptions): Promise<RTCSessionDescriptionInit> {

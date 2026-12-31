@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   API_ERROR_MESSAGES,
+  API_RETRY_DELAYS_MS,
   ApiError,
   apiErrorMessage,
   createRoom,
@@ -57,6 +58,11 @@ async function expectApiError(
   return apiError;
 }
 
+/** Advance fake timers past every API retry delay. Caller enables fake timers. */
+async function advancePastRetries(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(API_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0));
+}
+
 describe("createRoom", () => {
   it("POSTs /api/rooms and returns the room ID and host token", async () => {
     fetchMock.mockResolvedValue(
@@ -97,9 +103,37 @@ describe("createRoom", () => {
   });
 
   it("maps network failures to network", async () => {
-    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-    const error = await expectApiError(createRoom(), "network", null);
-    expect(error.message).toBe(API_ERROR_MESSAGES.network);
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      const assertion = expectApiError(createRoom(), "network", null);
+      await advancePastRetries();
+      const error = await assertion;
+      expect(error.message).toBe(API_ERROR_MESSAGES.network);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries transient failures until the server responds", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValueOnce(jsonResponse(502, { error: "api-proxy-unreachable" }))
+        .mockResolvedValueOnce(
+          jsonResponse(201, { roomId: "AbCdEfGhIjKlMnOpQrStUv", hostToken: "tok_123" }),
+        );
+      const promise = createRoom();
+      await advancePastRetries();
+      await expect(promise).resolves.toEqual({
+        roomId: "AbCdEfGhIjKlMnOpQrStUv",
+        hostToken: "tok_123",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("maps unexpected statuses and malformed bodies to server", async () => {
@@ -119,9 +153,18 @@ describe("createRoom", () => {
 
     fetchMock.mockResolvedValueOnce(jsonResponse(201, { nope: true }));
     await expectApiError(createRoom(), "server", 201);
+  });
 
-    fetchMock.mockResolvedValueOnce(nonJsonResponse(502));
-    await expectApiError(createRoom(), "server", 502);
+  it("maps persistent 502 after retries to server", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValue(nonJsonResponse(502));
+      const assertion = expectApiError(createRoom(), "server", 502);
+      await advancePastRetries();
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -201,9 +244,16 @@ describe("getRoom", () => {
     );
     await expectApiError(getRoom("room"), "server", 200);
 
-    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    const error = await expectApiError(getRoom("room"), "network", null);
-    expect(error.message).toBe(API_ERROR_MESSAGES.network);
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      const assertion = expectApiError(getRoom("room"), "network", null);
+      await advancePastRetries();
+      const error = await assertion;
+      expect(error.message).toBe(API_ERROR_MESSAGES.network);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -239,8 +289,15 @@ describe("getIceServers", () => {
   });
 
   it("maps network failures", async () => {
-    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-    await expectApiError(getIceServers(), "network", null);
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      const assertion = expectApiError(getIceServers(), "network", null);
+      await advancePastRetries();
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

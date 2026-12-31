@@ -174,15 +174,15 @@ describe("CallView", () => {
     expect(props.actions.onRetry).not.toHaveBeenCalled();
   });
 
-  it("disables toggles for tracks that were not acquired", () => {
+  it("keeps toggles enabled for tracks not yet acquired so they can be acquired on demand", () => {
     setup({
       selfMediaState: MEDIA_OFF,
       hasAudio: false,
       hasVideo: false,
       localStream: null,
     });
-    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Turn on camera" })).toBeEnabled();
   });
 
   it("locks toggles and labels them when a moderator forced mute/camera off", () => {

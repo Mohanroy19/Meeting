@@ -95,9 +95,16 @@ export class PeerLink {
   private readonly recovery: ConnectionRecovery;
   private chain: Promise<void> = Promise.resolve();
   private pendingCandidates: IceCandidateData[] = [];
-  private answererTracksAdded = false;
+  /** Tracks added via `pc.addTrack` (so renegotiation never duplicates them). */
+  private readonly addedLocalTrackIds = new Set<string>();
+  /** Tracks acquired mid-call, applied to the connection (and re-applied on renegotiation). */
+  private readonly pendingLocalTracks = new Map<MediaKind, { track: MediaStreamTrack; stream: MediaStream }>();
+  /** Set when a late track arrived while an offer was outstanding; honored once stable. */
+  private pendingOfferAfterStable = false;
   private restartInFlight = false;
   private lastRestartAt: number | null = null;
+  private restartRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private restartRetryAttempts = 0;
   private destroyed = false;
 
   constructor(options: PeerLinkOptions) {
@@ -132,6 +139,8 @@ export class PeerLink {
       role: this.role,
       onStatusChange: (status) => {
         if (this.destroyed) return;
+        // A recovered (or finally lost) link must not fire a stale restart retry.
+        if (status === "connected" || status === "lost") this.cancelRestartRetry();
         this.options.onStatusChange?.(status);
       },
       onInitiatorRestart: () => {
@@ -144,7 +153,7 @@ export class PeerLink {
     });
 
     if (this.role === "initiator") {
-      this.enqueue(() => this.createAndSendOffer(false));
+      this.enqueue(() => this.createAndSendOffer(false, true));
     }
   }
 
@@ -169,7 +178,7 @@ export class PeerLink {
     this.enqueue(async () => {
       await this.pc.setRemoteDescription({ type: "offer", sdp });
       if (this.destroyed) return;
-      this.attachAnswererTracks();
+      await this.attachAnswererTracks();
       if (this.destroyed) return;
       const answer = await this.pc.createAnswer();
       if (this.destroyed) return;
@@ -190,6 +199,12 @@ export class PeerLink {
       this.restartInFlight = false;
       if (this.destroyed) return;
       await this.flushPendingCandidates();
+      if (this.destroyed) return;
+      // A track acquired while this answer was outstanding still needs its offer.
+      if (this.pendingOfferAfterStable && this.pc.signalingState === "stable") {
+        this.pendingOfferAfterStable = false;
+        await this.createAndSendOffer(false);
+      }
     });
   }
 
@@ -230,10 +245,38 @@ export class PeerLink {
     }
   }
 
+  /**
+   * Attach a camera/microphone track acquired mid-call (the participant
+   * joined without that device, then started it from the call controls).
+   * The initiator renegotiates with a fresh offer; the answerer applies
+   * the track and asks the initiator to renegotiate via `restart-request`.
+   */
+  addLocalTrack(kind: MediaKind, track: MediaStreamTrack, stream: MediaStream): void {
+    if (this.destroyed || track.readyState === "ended") return;
+    this.pendingLocalTracks.set(kind, { track, stream });
+    this.enqueue(async () => {
+      if (this.destroyed) return;
+      await this.applyLocalTrack(kind, track, stream);
+      if (this.destroyed) return;
+      if (this.role === "initiator") {
+        if (this.pc.signalingState === "stable") {
+          await this.createAndSendOffer(false);
+        } else {
+          this.pendingOfferAfterStable = true;
+        }
+      } else {
+        this.options.sendRestartRequest();
+      }
+    });
+  }
+
   /** Destroy the connection, clear every timer, and ignore all late events. */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelRestartRetry();
+    this.pendingOfferAfterStable = false;
+    this.pendingLocalTracks.clear();
     this.recovery.destroy();
     this.pendingCandidates = [];
 
@@ -281,9 +324,9 @@ export class PeerLink {
     return !this.destroyed && this.epoch === epoch;
   }
 
-  private async createAndSendOffer(iceRestart: boolean): Promise<void> {
+  private async createAndSendOffer(iceRestart: boolean, attachMedia = false): Promise<void> {
     if (this.destroyed) return;
-    if (!iceRestart) this.attachInitiatorMedia();
+    if (attachMedia) this.attachInitiatorMedia();
     if (this.destroyed) return;
     const offer = iceRestart ? await this.pc.createOffer({ iceRestart: true }) : await this.pc.createOffer();
     if (this.destroyed) return;
@@ -300,21 +343,63 @@ export class PeerLink {
       const track = liveTrack(stream, kind);
       if (track !== null && stream !== null) {
         this.pc.addTrack(track, stream);
+        this.addedLocalTrackIds.add(track.id);
       } else {
         this.pc.addTransceiver(kind, { direction: "recvonly" });
       }
     }
   }
 
-  private attachAnswererTracks(): void {
-    if (this.answererTracksAdded) return;
-    this.answererTracksAdded = true;
-    const stream = this.options.localStream;
-    if (stream === null) return;
+  /**
+   * Make sure every locally available track (initial lobby media plus any
+   * acquired mid-call) is the sender on its transceiver before answering.
+   * Runs on every offer: tracks are skipped when already attached, so
+   * ICE-restart renegotiations never duplicate them.
+   */
+  private async attachAnswererTracks(): Promise<void> {
     for (const kind of MEDIA_KINDS) {
-      const track = liveTrack(stream, kind);
-      if (track !== null) this.pc.addTrack(track, stream);
+      if (this.destroyed) return;
+      const pending = this.pendingLocalTracks.get(kind);
+      const track =
+        pending !== undefined && pending.track.readyState !== "ended"
+          ? pending.track
+          : liveTrack(this.options.localStream, kind);
+      if (track === null) continue;
+      const stream = pending?.stream ?? this.options.localStream;
+      if (stream === null) continue;
+      await this.applyLocalTrack(kind, track, stream);
     }
+  }
+
+  /**
+   * Attach `track` to the connection: reuse the existing transceiver for
+   * the kind when there is one (e.g. the recvonly transceiver created for a
+   * participant who joined without a camera), otherwise `addTrack`.
+   */
+  private async applyLocalTrack(kind: MediaKind, track: MediaStreamTrack, stream: MediaStream): Promise<void> {
+    const transceiver = this.findTransceiver(kind);
+    if (transceiver !== null && transceiver.sender.track?.id === track.id) return;
+    if (transceiver !== null) {
+      await transceiver.sender.replaceTrack(track);
+      transceiver.direction = "sendrecv";
+      return;
+    }
+    if (this.addedLocalTrackIds.has(track.id)) return;
+    this.pc.addTrack(track, stream);
+    this.addedLocalTrackIds.add(track.id);
+  }
+
+  private findTransceiver(kind: MediaKind): RTCRtpTransceiver | null {
+    if (typeof this.pc.getTransceivers !== "function") return null;
+    for (const transceiver of this.pc.getTransceivers()) {
+      if ((transceiver as { stopped?: boolean }).stopped === true) continue;
+      const trackKind =
+        transceiver.sender.track?.kind ??
+        transceiver.receiver.track?.kind ??
+        (transceiver as unknown as { kind?: string }).kind;
+      if (trackKind === kind) return transceiver;
+    }
+    return null;
   }
 
   private async addCandidateSafely(candidate: IceCandidateData): Promise<void> {
@@ -338,9 +423,25 @@ export class PeerLink {
     const now = Date.now();
     if (!force) {
       if (this.restartInFlight) return;
-      if (this.pc.signalingState !== "stable") return;
-      if (this.lastRestartAt !== null && now - this.lastRestartAt < RESTART_MIN_INTERVAL_MS) return;
+      if (this.pc.signalingState !== "stable") {
+        // An offer/answer exchange is still outstanding. Dropping the
+        // restart here left the link stuck in "Reconnecting…" with no
+        // further attempt, so retry once signaling settles.
+        this.scheduleRestartRetry(1_000);
+        return;
+      }
+      if (this.lastRestartAt !== null && now - this.lastRestartAt < RESTART_MIN_INTERVAL_MS) {
+        this.scheduleRestartRetry(RESTART_MIN_INTERVAL_MS - (now - this.lastRestartAt));
+        return;
+      }
+    } else if (this.pc.signalingState !== "stable") {
+      this.scheduleRestartRetry(1_000);
+      return;
     }
+    this.startIceRestart(now);
+  }
+
+  private startIceRestart(now: number): void {
     this.restartInFlight = true;
     this.lastRestartAt = now;
     this.enqueue(async () => {
@@ -348,9 +449,36 @@ export class PeerLink {
         await this.createAndSendOffer(true);
       } catch (error) {
         this.restartInFlight = false;
+        // The recovery layer only acts on new state signals, which may
+        // never come — schedule one more attempt instead of giving up.
+        this.scheduleRestartRetry(RESTART_MIN_INTERVAL_MS);
         throw error;
       }
     });
+  }
+
+  /** Bounded retry for a restart that could not run yet (unstable signaling, throttle, or a failed offer). */
+  private scheduleRestartRetry(delayMs: number): void {
+    if (this.destroyed || this.restartRetryTimer !== null) return;
+    if (this.restartRetryAttempts >= 4) return;
+    this.restartRetryAttempts += 1;
+    this.restartRetryTimer = setTimeout(() => {
+      this.restartRetryTimer = null;
+      if (this.destroyed || this.restartInFlight) return;
+      if (this.pc.signalingState !== "stable") {
+        this.scheduleRestartRetry(1_000);
+        return;
+      }
+      this.startIceRestart(Date.now());
+    }, delayMs);
+  }
+
+  private cancelRestartRetry(): void {
+    this.restartRetryAttempts = 0;
+    if (this.restartRetryTimer !== null) {
+      clearTimeout(this.restartRetryTimer);
+      this.restartRetryTimer = null;
+    }
   }
 
   private handleRemoteTrack(track: MediaStreamTrack): void {

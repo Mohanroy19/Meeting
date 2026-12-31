@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   INSECURE_CONTEXT_NOTICE,
   acquireLocalMedia,
+  acquireTrack,
   deriveMediaState,
   getTrack,
   hasLiveTrack,
@@ -62,6 +63,31 @@ function stubMediaEnvironment(options: { secure?: boolean; getUserMedia?: GetUse
 afterEach(() => {
   Reflect.deleteProperty(window, "isSecureContext");
   Reflect.deleteProperty(navigator, "mediaDevices");
+});
+
+describe("acquireTrack", () => {
+  it("acquires only the requested device kind", async () => {
+    const video = fakeTrack("video");
+    const getUserMedia: GetUserMediaMock = vi.fn(async () => fakeStream([video]));
+    stubMediaEnvironment({ getUserMedia });
+
+    const result = await acquireTrack("video");
+
+    expect(getUserMedia).toHaveBeenCalledWith({ video: true });
+    expect(result).toEqual({ track: video, notice: null });
+  });
+
+  it("reports a busy camera instead of throwing", async () => {
+    const getUserMedia: GetUserMediaMock = vi.fn(async () => {
+      throw mediaError("NotReadableError");
+    });
+    stubMediaEnvironment({ getUserMedia });
+
+    const result = await acquireTrack("video");
+
+    expect(result.track).toBeNull();
+    expect(result.notice).toContain("in use by another app");
+  });
 });
 
 describe("acquireLocalMedia", () => {

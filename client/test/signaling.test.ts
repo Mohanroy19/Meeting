@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  SIGNALING_RECONNECT_DELAYS_MS,
   SignalingClient,
   type SignalingCloseInfo,
 } from "../src/call/signaling";
@@ -305,18 +306,13 @@ describe("SignalingClient: close semantics", () => {
       // Sends during the backoff window are queued, not dropped.
       expect(client.send(MEDIA_STATE)).toBe(true);
 
-      vi.advanceTimersByTime(1000);
-      expect(FakeWebSocket.instances).toHaveLength(2);
-      FakeWebSocket.instances[1].simulateClose(1006, "");
-      expect(closes).toEqual([]);
-
-      vi.advanceTimersByTime(2000);
-      expect(FakeWebSocket.instances).toHaveLength(3);
-      FakeWebSocket.instances[2].simulateClose(1006, "");
-
-      vi.advanceTimersByTime(4000);
-      expect(FakeWebSocket.instances).toHaveLength(4);
-      FakeWebSocket.instances[3].simulateClose(1006, "still down");
+      for (const [index, delay] of SIGNALING_RECONNECT_DELAYS_MS.entries()) {
+        vi.advanceTimersByTime(delay);
+        expect(FakeWebSocket.instances).toHaveLength(index + 2);
+        const isLast = index === SIGNALING_RECONNECT_DELAYS_MS.length - 1;
+        FakeWebSocket.instances[index + 1].simulateClose(1006, isLast ? "still down" : "");
+        if (!isLast) expect(closes).toEqual([]);
+      }
 
       // Retries exhausted: reported exactly once, queue discarded.
       expect(closes).toEqual([{ code: 1006, reason: "still down", expected: false }]);
