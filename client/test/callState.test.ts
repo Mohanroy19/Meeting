@@ -4,6 +4,7 @@ import {
   CONNECTION_LOST_MS,
   ConnectionRecovery,
   INITIATOR_DISCONNECTED_DEBOUNCE_MS,
+  INITIAL_CONNECTION_LOST_MS,
   RESTART_MIN_INTERVAL_MS,
   signalFromPeerStates,
   type CallStatus,
@@ -99,7 +100,7 @@ describe("ConnectionRecovery: status flow", () => {
     recovery.update("disconnected");
     vi.advanceTimersByTime(8_000);
     recovery.update("disconnected");
-    vi.advanceTimersByTime(6_999);
+    vi.advanceTimersByTime(INITIAL_CONNECTION_LOST_MS - 8_000 - 1);
     expect(recovery.status).toBe("interrupted");
     vi.advanceTimersByTime(1);
     expect(recovery.status).toBe("lost");
@@ -108,7 +109,7 @@ describe("ConnectionRecovery: status flow", () => {
   it("events after lost do not change status until retry or reconnect", () => {
     const { recovery } = setup();
     recovery.update("disconnected");
-    vi.advanceTimersByTime(CONNECTION_LOST_MS);
+    vi.advanceTimersByTime(INITIAL_CONNECTION_LOST_MS);
     expect(recovery.status).toBe("lost");
 
     recovery.update("disconnected");
@@ -308,7 +309,7 @@ describe("ConnectionRecovery: manual retry", () => {
   it("answerer retry sends restart-request", () => {
     const { recovery, restarts } = setup({ role: "answerer" });
     recovery.update("failed");
-    vi.advanceTimersByTime(CONNECTION_LOST_MS);
+    vi.advanceTimersByTime(INITIAL_CONNECTION_LOST_MS);
     expect(recovery.status).toBe("lost");
     expect(restarts).toHaveLength(1);
 
@@ -318,7 +319,7 @@ describe("ConnectionRecovery: manual retry", () => {
     expect(restarts[1]).toBe(Date.now());
   });
 
-  it("retry from interrupted restarts the 15 s window from the retry", () => {
+  it("retry from interrupted restarts the lost window from the retry", () => {
     const { recovery, restarts } = setup({ role: "initiator" });
     recovery.update("disconnected");
     vi.advanceTimersByTime(10_000);
@@ -330,9 +331,10 @@ describe("ConnectionRecovery: manual retry", () => {
     expect(recovery.status).toBe("connecting");
     expect(restarts).toEqual([retryAt - 8_000, retryAt]);
 
-    vi.advanceTimersByTime(10_000);
+    // Never connected, so the fresh window is the initial-connect window.
+    vi.advanceTimersByTime(INITIAL_CONNECTION_LOST_MS - 1);
     expect(recovery.status).toBe("connecting");
-    vi.advanceTimersByTime(5_000);
+    vi.advanceTimersByTime(1);
     expect(recovery.status).toBe("lost");
     expect(restarts).toHaveLength(2);
   });

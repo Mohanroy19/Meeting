@@ -257,6 +257,8 @@ export class CallSession {
 
   private iceServers: RTCIceServer[] | null = null;
   private iceServersRequest: Promise<RTCIceServer[] | null> | null = null;
+  /** Peers whose link was created with fallback ICE servers and needs the real list applied when it arrives. */
+  private readonly fallbackIcePeers = new Set<string>();
 
   constructor(options: CallSessionOptions) {
     this.roomId = options.roomId;
@@ -412,13 +414,14 @@ export class CallSession {
       for (const { link } of entries) link.retry();
       return;
     }
-    void this.loadIceServers().then((servers) => {
+    void this.loadIceServers().then(() => {
       if (this.finished) return;
       for (const { peerId, link, generation } of entries) {
         if (this.links.get(peerId) !== link) continue;
         if (this.linkGenerations.get(peerId) !== generation) continue;
         if (link.isDestroyed || link.status === "connected") continue;
-        if (servers !== null) link.updateIceServers(servers);
+        // Real ICE servers (when the fetch just succeeded) are applied to
+        // fallback links by loadIceServers itself; here we only retry.
         link.retry();
       }
     });
@@ -831,12 +834,18 @@ export class CallSession {
 
     let servers = this.iceServers;
     if (servers === null) {
-      servers = await this.loadIceServers();
+      // Never block link creation on the ICE-server fetch: on a cold
+      // signaling server it can take tens of seconds (with retries), which
+      // delays this peer's offer/answer past every recovery window. Race
+      // it with a short timeout and fall back to STUN-only for now; the
+      // real list is applied to the live link when the fetch lands.
+      servers = await this.loadIceServersWithTimeout();
     }
     // The peer may have left or the session ended while ICE servers loaded.
     if (this.finished || this.linkGenerations.get(peerId) !== generation) return;
 
     const role = this.roleFor(selfId, peerId);
+    if (servers === null) this.fallbackIcePeers.add(peerId);
     const link = this.createPeerLinkImpl({
       role,
       iceServers: servers ?? FALLBACK_ICE_SERVERS,
@@ -935,6 +944,7 @@ export class CallSession {
   /** Destroy one peer's link, invalidate its async work, and drop queued signals. */
   private destroyPeer(peerId: string): void {
     this.linkGenerations.delete(peerId);
+    this.fallbackIcePeers.delete(peerId);
     this.pendingSignals.delete(peerId);
     const link = this.links.get(peerId);
     this.links.delete(peerId);
@@ -959,6 +969,24 @@ export class CallSession {
    * failed fetch is not cached, so the next PeerLink creation or manual retry
    * fetches again. Never rejects: returns null on failure.
    */
+  /** How long link creation waits for the ICE-server fetch before falling back. */
+  private static readonly ICE_SERVERS_WAIT_MS = 3_000;
+
+  private async loadIceServersWithTimeout(): Promise<RTCIceServer[] | null> {
+    const request = this.loadIceServers();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        request,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), CallSession.ICE_SERVERS_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
   private loadIceServers(): Promise<RTCIceServer[] | null> {
     if (this.iceServers !== null) return Promise.resolve(this.iceServers);
     if (this.iceServersRequest !== null) return this.iceServersRequest;
@@ -967,7 +995,16 @@ export class CallSession {
     this.iceServersRequest = request;
     void request.then((servers) => {
       if (this.iceServersRequest === request) this.iceServersRequest = null;
-      if (servers !== null) this.iceServers = servers;
+      if (servers !== null) {
+        this.iceServers = servers;
+        // Links created on the fallback list while this fetch was in
+        // flight get the real servers applied live.
+        for (const peerId of this.fallbackIcePeers) {
+          const link = this.links.get(peerId);
+          if (link !== undefined && !link.isDestroyed) link.updateIceServers(servers);
+        }
+        this.fallbackIcePeers.clear();
+      }
     });
     return request;
   }

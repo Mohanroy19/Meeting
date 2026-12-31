@@ -7,8 +7,14 @@
  * Status flow:
  *   connecting ──connected──▶ connected ──disconnected/failed──▶ interrupted
  *   interrupted ──connected──▶ connected
- *   interrupted/connecting ──15 s without reconnecting──▶ lost
- *   lost ──retry()──▶ connecting (fresh 15 s window) ──15 s──▶ lost
+ *   interrupted/connecting ──window without reconnecting──▶ lost
+ *   lost ──retry()──▶ connecting (fresh window) ──window──▶ lost
+ *
+ * The lost window is 15 s once a link has connected, but 45 s for a link
+ * that has never connected: initial ICE gathering (especially TURN
+ * allocation on mobile networks) can legitimately take longer than 15 s,
+ * and declaring loss early stops automatic recovery while it is still
+ * likely to succeed.
  */
 
 export type CallStatus = "connecting" | "connected" | "interrupted" | "lost";
@@ -18,6 +24,8 @@ export type RecoveryRole = "initiator" | "answerer";
 export type PeerStateSignal = "connecting" | "connected" | "disconnected" | "failed" | "closed";
 
 export const CONNECTION_LOST_MS = 15_000;
+/** Lost window for a link that has never connected yet (slow initial ICE/TURN gathering). */
+export const INITIAL_CONNECTION_LOST_MS = 45_000;
 export const INITIATOR_DISCONNECTED_DEBOUNCE_MS = 2_000;
 export const RESTART_MIN_INTERVAL_MS = 3_000;
 export const ANSWERER_RESTART_DELAY_MS = 3_000;
@@ -60,6 +68,7 @@ export class ConnectionRecovery {
   private disconnectedTimer: ReturnType<typeof setTimeout> | null = null;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActionAt: number | null = null;
+  private everConnected = false;
   private destroyed = false;
 
   constructor(options: ConnectionRecoveryOptions) {
@@ -79,6 +88,7 @@ export class ConnectionRecovery {
 
     switch (signal) {
       case "connected":
+        this.everConnected = true;
         this.cancelDisconnectedTimer();
         this.cancelThrottleTimer();
         this.cancelLostTimer();
@@ -198,6 +208,7 @@ export class ConnectionRecovery {
 
   private armLostTimer(): void {
     if (this.lostTimer !== null) return;
+    const windowMs = this.everConnected ? CONNECTION_LOST_MS : INITIAL_CONNECTION_LOST_MS;
     this.lostTimer = setTimeout(() => {
       this.lostTimer = null;
       if (this.destroyed || this.currentStatus === "connected" || this.currentStatus === "lost") {
@@ -206,7 +217,7 @@ export class ConnectionRecovery {
       this.cancelDisconnectedTimer();
       this.cancelThrottleTimer();
       this.setStatus("lost");
-    }, CONNECTION_LOST_MS);
+    }, windowMs);
   }
 
   private setStatus(next: CallStatus): void {

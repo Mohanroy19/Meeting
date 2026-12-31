@@ -521,6 +521,34 @@ describe("CallSession: mesh peers", () => {
     expect(link.retries).toBe(1);
   });
 
+  it("does not block link creation on a slow ICE-server fetch; applies the real list when it lands", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = setup();
+      let resolveFetch!: (servers: RTCIceServer[]) => void;
+      harness.fetchIceServers.mockImplementationOnce(
+        () =>
+          new Promise<RTCIceServer[]>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      await harness.emit(joined(self(), [self(), peer("p2", "Grace")]));
+      expect(harness.links).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      await flushMicrotasks();
+      const link = harness.linkFor("p2");
+      expect(link.options.iceServers).toEqual(FALLBACK_ICE_SERVERS);
+      expect(link.iceServerUpdates).toEqual([]);
+
+      resolveFetch(ICE_SERVERS);
+      await flushMicrotasks();
+      expect(link.iceServerUpdates).toEqual([ICE_SERVERS]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a newcomer creates a fresh link for that peer while existing links stay intact", async () => {
     const harness = setup();
     const me = self("p1", "Ada", "host");
