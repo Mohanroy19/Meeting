@@ -140,6 +140,7 @@ Server and client configuration are documented in their own READMEs and `.env.ex
 | `TURN_URLS` | unset | Comma-separated TURN URLs (`turn:`/`turns:`). Must be set together with the two credentials below. |
 | `TURN_USERNAME` | unset | TURN credential username. |
 | `TURN_CREDENTIAL` | unset | TURN credential password. |
+| `PUBLIC_TURN_FALLBACK` | `1` | Advertise a free public TURN relay (Metered openrelay) when no TURN is configured, so symmetric-NAT/mobile participants can relay. Set `0` to disable; a configured TURN relay always wins. Best-effort public service — configure your own TURN for reliability. |
 
 Invalid values stop the server at startup with a `Configuration error: …` message. Partial TURN configuration (any one of `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` without the others) is a startup error.
 
@@ -313,7 +314,7 @@ TURN_CREDENTIAL=your-credential
 
 Notes:
 
-- TURN is enabled only when `TURN_URLS`, `TURN_USERNAME`, and `TURN_CREDENTIAL` are all present; a partial configuration fails startup with a `Configuration error`.
+- TURN is enabled only when `TURN_URLS`, `TURN_USERNAME`, and `TURN_CREDENTIAL` are all present; a partial configuration fails startup with a `Configuration error`. When no TURN relay is configured, the server advertises Metered's free public openrelay TURN as a fallback (disable with `PUBLIC_TURN_FALLBACK=0`); it is best-effort public infrastructure and a configured relay always takes precedence over it.
 - `TURN_URLS` entries must start with `turn:` or `turns:`. Prefer including a `turns:` endpoint on port `5349` for networks that block non-TLS traffic.
 - Credentials stay in server environment variables and are returned to browsers at runtime through `GET /api/ice-servers` (never baked into the client bundle). Use dedicated TURN credentials and rotate them if your provider supports short-lived credentials.
 - Verify the server now advertises TURN:

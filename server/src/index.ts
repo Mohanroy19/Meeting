@@ -20,7 +20,15 @@ function main(): void {
     .then((port) => {
       console.log(`meeting-server listening on port ${port}`);
       console.log(`allowed origins: ${config.allowedOrigins.join(", ")}`);
-      console.log(`TURN relay: ${config.turn ? "enabled" : "not configured"}`);
+      console.log(
+        `TURN relay: ${
+          config.turn
+            ? "enabled (configured)"
+            : config.publicTurnFallback
+              ? "public fallback enabled (set TURN_* for a dedicated relay)"
+              : "not configured"
+        }`,
+      );
     })
     .catch((error: unknown) => {
       console.error("Failed to start server:", error);

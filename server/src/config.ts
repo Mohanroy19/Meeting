@@ -6,6 +6,25 @@ export const DEFAULT_ROOM_CREATE_LIMIT_PER_MINUTE = 60;
 export const DEFAULT_STUN_URLS = ["stun:stun.l.google.com:19302"];
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000;
 
+/**
+ * Free public TURN relay (Metered's openrelay demo service) used only as a
+ * fallback when the operator has not configured TURN. Without any relay,
+ * participants behind symmetric NATs / carrier CGNAT (common on mobile)
+ * can never establish a peer-to-peer path and sit at "Reconnecting…".
+ * The fallback is best-effort public infrastructure, not a guarantee:
+ * operators who need reliability should set TURN_URLS / TURN_USERNAME /
+ * TURN_CREDENTIAL, or set PUBLIC_TURN_FALLBACK=0 to disable the fallback.
+ */
+export const PUBLIC_TURN_FALLBACK = {
+  urls: [
+    "turn:openrelay.metered.ca:80",
+    "turn:openrelay.metered.ca:443",
+    "turn:openrelay.metered.ca:3478",
+  ],
+  username: "openrelayproject",
+  credential: "openrelayproject",
+} as const;
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -29,6 +48,8 @@ export interface ServerConfig {
   maxParticipants: number | null;
   stunUrls: string[];
   turn: TurnConfig | null;
+  /** Advertise the free public TURN relay when `turn` is not configured. */
+  publicTurnFallback: boolean;
   /** Ping interval for dead signaling connections; injectable for tests. */
   heartbeatIntervalMs: number;
 }
@@ -122,6 +143,15 @@ function parseOrigins(env: Env): string[] {
   return [...origins];
 }
 
+function parsePublicTurnFallback(env: Env): boolean {
+  const raw = readValue(env, "PUBLIC_TURN_FALLBACK");
+  if (raw === undefined) return true;
+  const normalized = raw.toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  throw new ConfigError(`PUBLIC_TURN_FALLBACK must be 0, 1, true or false, got "${raw}"`);
+}
+
 function parseStunUrls(env: Env): string[] {
   const urls = parseList(env, "STUN_URLS", DEFAULT_STUN_URLS);
   for (const url of urls) {
@@ -177,18 +207,27 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     maxParticipants: parseMaxParticipants(env),
     stunUrls: parseStunUrls(env),
     turn: parseTurn(env),
+    publicTurnFallback: parsePublicTurnFallback(env),
     heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
   };
 }
 
-/** Build the ICE server list handed to browsers; TURN is only included when configured. */
-export function toIceServers(config: Pick<ServerConfig, "stunUrls" | "turn">): IceServer[] {
+/**
+ * Build the ICE server list handed to browsers. The operator's TURN relay
+ * wins when configured; otherwise the free public fallback relay is
+ * advertised (unless disabled) so symmetric-NAT/mobile participants still
+ * get a relay candidate.
+ */
+export function toIceServers(
+  config: Pick<ServerConfig, "stunUrls" | "turn" | "publicTurnFallback">,
+): IceServer[] {
   const servers: IceServer[] = [{ urls: [...config.stunUrls] }];
-  if (config.turn) {
+  const turn = config.turn ?? (config.publicTurnFallback ? PUBLIC_TURN_FALLBACK : null);
+  if (turn) {
     servers.push({
-      urls: [...config.turn.urls],
-      username: config.turn.username,
-      credential: config.turn.credential,
+      urls: [...turn.urls],
+      username: turn.username,
+      credential: turn.credential,
     });
   }
   return servers;

@@ -12,6 +12,7 @@ describe("loadConfig", () => {
       maxParticipants: null,
       stunUrls: ["stun:stun.l.google.com:19302"],
       turn: null,
+      publicTurnFallback: true,
       heartbeatIntervalMs: 10_000,
     });
   });
@@ -43,6 +44,7 @@ describe("loadConfig", () => {
         username: "alice",
         credential: "s3cret",
       },
+      publicTurnFallback: true,
       heartbeatIntervalMs: 10_000,
     });
   });
@@ -146,12 +148,36 @@ describe("loadConfig", () => {
 });
 
 describe("toIceServers", () => {
-  it("returns only the STUN server when TURN is not configured", () => {
-    const servers = toIceServers({ stunUrls: ["stun:stun.example.com:3478"], turn: null });
+  it("returns only the STUN server when TURN is not configured and the fallback is off", () => {
+    const servers = toIceServers({
+      stunUrls: ["stun:stun.example.com:3478"],
+      turn: null,
+      publicTurnFallback: false,
+    });
     expect(servers).toEqual([{ urls: ["stun:stun.example.com:3478"] }]);
   });
 
-  it("includes TURN credentials when configured", () => {
+  it("advertises the public TURN fallback when TURN is not configured", () => {
+    const servers = toIceServers({
+      stunUrls: ["stun:stun.example.com:3478"],
+      turn: null,
+      publicTurnFallback: true,
+    });
+    expect(servers).toEqual([
+      { urls: ["stun:stun.example.com:3478"] },
+      {
+        urls: [
+          "turn:openrelay.metered.ca:80",
+          "turn:openrelay.metered.ca:443",
+          "turn:openrelay.metered.ca:3478",
+        ],
+        username: "openrelayproject",
+        credential: "openrelayproject",
+      },
+    ]);
+  });
+
+  it("includes TURN credentials when configured (operator relay wins over the fallback)", () => {
     const servers = toIceServers({
       stunUrls: ["stun:stun.example.com:3478"],
       turn: {
@@ -159,6 +185,7 @@ describe("toIceServers", () => {
         username: "alice",
         credential: "s3cret",
       },
+      publicTurnFallback: true,
     });
     expect(servers).toEqual([
       { urls: ["stun:stun.example.com:3478"] },
@@ -172,7 +199,7 @@ describe("toIceServers", () => {
 
   it("does not expose mutable internal arrays", () => {
     const stunUrls = ["stun:stun.example.com:3478"];
-    const servers = toIceServers({ stunUrls, turn: null });
+    const servers = toIceServers({ stunUrls, turn: null, publicTurnFallback: true });
     servers[0].urls.push("stun:evil.example.com");
     expect(stunUrls).toEqual(["stun:stun.example.com:3478"]);
   });

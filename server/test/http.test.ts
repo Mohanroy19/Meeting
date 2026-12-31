@@ -14,6 +14,7 @@ const baseConfig: ServerConfig = {
   maxParticipants: null,
   stunUrls: ["stun:stun.l.google.com:19302"],
   turn: null,
+  publicTurnFallback: false,
   heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
 };
 
@@ -174,6 +175,18 @@ describe("REST API", () => {
     expect(await response.json()).toEqual({
       iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
     });
+  });
+
+  it("GET /api/ice-servers advertises the public TURN fallback when enabled", async () => {
+    const { baseUrl } = await start({ publicTurnFallback: true });
+    const response = await fetch(`${baseUrl}/api/ice-servers`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      iceServers: Array<{ urls: string[]; username?: string }>;
+    };
+    expect(body.iceServers[0]).toEqual({ urls: ["stun:stun.l.google.com:19302"] });
+    expect(body.iceServers[1].urls).toContain("turn:openrelay.metered.ca:443");
+    expect(body.iceServers[1].username).toBe("openrelayproject");
   });
 
   it("GET /api/ice-servers includes TURN when configured", async () => {
