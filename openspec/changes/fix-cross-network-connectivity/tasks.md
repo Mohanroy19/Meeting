@@ -30,7 +30,7 @@
 - [x] 5.1 Add README section: required production/preview env vars (`VITE_SERVER_URL`, `VITE_WS_SERVER_URL`, `SIGNALING_SERVER_URL`, `ALLOWED_ORIGINS` incl. wildcard pattern) and the `?debug=1` two-network test procedure (home Wi-Fi vs mobile hotspot), noting media-over-TURN is separate; verify every command/URL in the section matches config defaults
 - [x] 5.2 Run `npm test` (server + client) and `npm run build`; verify all green
 - [x] 5.3 Run `openspec validate "fix-cross-network-connectivity" --strict`; verify it passes
-- [ ] 5.4 Commit all changes on `main` with a descriptive message ready to push; verify `git status` is clean and the commit contains only this change's files
+- [x] 5.4 Commit all changes on `main` with a descriptive message ready to push; verify `git status` is clean and the commit contains only this change's files (`dd30bdb`, pushed; Render/Vercel redeploys verified)
 
 ## Workflow follow-up
 
