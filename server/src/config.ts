@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 export const DEFAULT_PORT = 3001;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
 export const DEFAULT_ROOM_GRACE_MS = 600_000;
@@ -25,6 +27,36 @@ export const PUBLIC_TURN_FALLBACK = {
   username: "openrelayproject",
   credential: "openrelayproject",
 } as const;
+
+/**
+ * Metered's static-auth relay host as an additional public fallback.
+ * `openrelay.metered.ca` name-resolves to unroutable addresses on some
+ * ISPs/carrier DNS (observed in production: clients gather zero relay
+ * candidates), while `staticauth.openrelay.metered.ca` resolves normally.
+ * Static auth uses ephemeral credentials: username = expiry (unix
+ * seconds), credential = base64(HMAC-SHA1(secret, username)), where the
+ * secret below is the one Metered publishes for its open-relay static
+ * auth service. Generated server-side per `/api/ice-servers` response.
+ */
+export const PUBLIC_TURN_STATIC_AUTH = {
+  urls: [
+    "turn:staticauth.openrelay.metered.ca:80",
+    "turn:staticauth.openrelay.metered.ca:443",
+    "turns:staticauth.openrelay.metered.ca:443",
+  ],
+  secret: "openrelayprojectsecret",
+  ttlSeconds: 3600,
+} as const;
+
+export function staticauthIceServer(
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): IceServer {
+  const username = String(nowSeconds + PUBLIC_TURN_STATIC_AUTH.ttlSeconds);
+  const credential = createHmac("sha1", PUBLIC_TURN_STATIC_AUTH.secret)
+    .update(username)
+    .digest("base64");
+  return { urls: [...PUBLIC_TURN_STATIC_AUTH.urls], username, credential };
+}
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -274,10 +306,14 @@ function parseStunUrls(env: Env): string[] {
 }
 
 function parseTurn(env: Env): TurnConfig | null {
-  const urls =
-    readValue(env, "TURN_URLS") === undefined
-      ? undefined
-      : parseList(env, "TURN_URLS", []);
+  // TURN_URL (singular) is accepted as an alias for TURN_URLS.
+  const urlsName =
+    readValue(env, "TURN_URLS") !== undefined
+      ? "TURN_URLS"
+      : readValue(env, "TURN_URL") !== undefined
+        ? "TURN_URL"
+        : undefined;
+  const urls = urlsName === undefined ? undefined : parseList(env, urlsName, []);
   const username = readValue(env, "TURN_USERNAME");
   const credential = readValue(env, "TURN_CREDENTIAL");
 
@@ -332,6 +368,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
  */
 export function toIceServers(
   config: Pick<ServerConfig, "stunUrls" | "turn" | "publicTurnFallback">,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
 ): IceServer[] {
   const servers: IceServer[] = [{ urls: [...config.stunUrls] }];
   const turn = config.turn ?? (config.publicTurnFallback ? PUBLIC_TURN_FALLBACK : null);
@@ -341,6 +378,12 @@ export function toIceServers(
       username: turn.username,
       credential: turn.credential,
     });
+  }
+  // Additional public fallback on Metered's static-auth host (see
+  // PUBLIC_TURN_STATIC_AUTH) — only on the public-fallback path, never
+  // alongside an operator-configured relay.
+  if (!config.turn && config.publicTurnFallback) {
+    servers.push(staticauthIceServer(nowSeconds));
   }
   return servers;
 }

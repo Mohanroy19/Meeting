@@ -233,8 +233,10 @@ describe("REST API", () => {
     const body = (await response.json()) as {
       iceServers: Array<{ urls: string[]; username?: string }>;
     };
-    expect(body.iceServers).toHaveLength(2);
+    // Public fallback (openrelay + staticauth entries) still advertised.
+    expect(body.iceServers).toHaveLength(3);
     expect(body.iceServers[1].username).toBe("openrelayproject");
+    expect(body.iceServers[2].urls).toContain("turn:staticauth.openrelay.metered.ca:80");
   });
 
   it("GET /api/ice-servers includes TURN when configured", async () => {

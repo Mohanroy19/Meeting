@@ -10,6 +10,10 @@ import {
 export interface HttpProbeResult {
   status: number | null;
   error: string | null;
+  /** Total ICE servers advertised by `/api/ice-servers`, when parsed. */
+  totalServers?: number;
+  /** How many of them carry TURN relay URLs, when parsed. */
+  turnServers?: number;
 }
 
 export interface ConnectivityDebugPanelProps {
@@ -48,9 +52,35 @@ function safeResolve<T>(resolve: () => T, fallback: T): T {
 async function defaultProbeHttp(): Promise<HttpProbeResult> {
   try {
     const response = await fetch(apiUrl("/api/ice-servers"), { cache: "no-store" });
+    let counts: Pick<HttpProbeResult, "totalServers" | "turnServers"> = {};
+    if (response.status === 200) {
+      try {
+        const body: unknown = await response.json();
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          Array.isArray((body as { iceServers?: unknown }).iceServers)
+        ) {
+          const servers = (body as { iceServers: unknown[] }).iceServers;
+          const isTurnServer = (server: unknown): boolean => {
+            if (typeof server !== "object" || server === null) return false;
+            const urls = (server as { urls?: unknown }).urls;
+            const list = typeof urls === "string" ? [urls] : Array.isArray(urls) ? urls : [];
+            return list.some((url) => typeof url === "string" && /^turns?:/i.test(url));
+          };
+          counts = {
+            totalServers: servers.length,
+            turnServers: servers.filter(isTurnServer).length,
+          };
+        }
+      } catch {
+        // Status alone is still useful diagnostics when the body is not JSON.
+      }
+    }
     return {
       status: response.status,
       error: response.status === 200 ? null : `HTTP ${response.status}`,
+      ...counts,
     };
   } catch (error) {
     return {
@@ -148,7 +178,9 @@ export default function ConnectivityDebugPanel({
       ? "probing…"
       : httpResult.error !== null
         ? `${httpResult.status === null ? "failed" : `HTTP ${httpResult.status}`}: ${httpResult.error}`
-        : `HTTP ${httpResult.status}`;
+        : httpResult.totalServers !== undefined
+          ? `HTTP ${httpResult.status} (${httpResult.totalServers} ICE servers, ${httpResult.turnServers ?? 0} TURN)`
+          : `HTTP ${httpResult.status}`;
 
   return (
     <section className="connectivity-debug-panel" aria-label="Connectivity diagnostics">

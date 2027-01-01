@@ -129,6 +129,7 @@ export class PeerLink {
   private readonly remoteCandidateTypes = new Map<string, number>();
   private lastIceState = "new";
   private lastConnectionState = "new";
+  private lastIceGatheringState = "new";
 
   constructor(options: PeerLinkOptions) {
     this.options = options;
@@ -152,6 +153,11 @@ export class PeerLink {
       countCandidateType(this.localCandidateTypes, event.candidate.candidate);
       this.options.sendIceCandidate(serializeCandidate(event.candidate));
     };
+    this.pc.onicegatheringstatechange = () => {
+      if (this.destroyed) return;
+      this.lastIceGatheringState = String(this.pc.iceGatheringState ?? "unknown");
+    };
+    this.lastIceGatheringState = String(this.pc.iceGatheringState ?? "unknown");
     this.pc.onconnectionstatechange = () => {
       this.handleStateChange();
     };
@@ -241,7 +247,8 @@ export class PeerLink {
    */
   getDiagnostics(): string {
     return (
-      `ICE ${this.lastIceState}, connection ${this.lastConnectionState}; ` +
+      `ICE ${this.lastIceState}, gathering ${this.lastIceGatheringState}, ` +
+      `connection ${this.lastConnectionState}; ` +
       `local candidates: ${formatCandidateCounts(this.localCandidateTypes)}; ` +
       `remote candidates: ${formatCandidateCounts(this.remoteCandidateTypes)}`
     );
@@ -274,7 +281,11 @@ export class PeerLink {
 
   /**
    * Replace the ICE server list on the live connection (used when the initial
-   * `/api/ice-servers` fetch failed and a later retry succeeded).
+   * `/api/ice-servers` fetch failed/timed out and a later retry succeeded).
+   * `setConfiguration` alone does not re-gather candidates, so a link that
+   * is not yet connected also renegotiates with an ICE restart — otherwise
+   * late-arriving TURN servers would never produce relay candidates and
+   * cross-network peers would stay stuck on STUN-only host/srflx paths.
    */
   updateIceServers(iceServers: RTCIceServer[]): void {
     if (this.destroyed) return;
@@ -282,6 +293,13 @@ export class PeerLink {
       this.pc.setConfiguration({ iceServers });
     } catch (error) {
       this.options.onError?.(error);
+      return;
+    }
+    if (this.recovery.status === "connected") return;
+    if (this.role === "initiator") {
+      this.requestIceRestart(true);
+    } else {
+      this.options.sendRestartRequest();
     }
   }
 

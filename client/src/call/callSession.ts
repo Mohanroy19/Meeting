@@ -118,9 +118,25 @@ export interface PeerLinkLike {
   destroy(): void;
 }
 
-/** Used when `/api/ice-servers` cannot be reached so the call can still try host/STUN candidates. */
+/**
+ * Used when `/api/ice-servers` cannot be reached (e.g. cold-start timeout)
+ * so the call can still try host/STUN candidates — and TURN relay
+ * candidates, mirroring the server's public fallback list, so
+ * cross-network participants behind symmetric NAT are not silently
+ * limited to STUN-only during the fallback window.
+ */
 export const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
+  {
+    urls: [
+      "turn:openrelay.metered.ca:80",
+      "turn:openrelay.metered.ca:443",
+      "turns:openrelay.metered.ca:443",
+      "turn:openrelay.metered.ca:3478",
+    ],
+    username: "openrelayproject",
+    credential: "openrelayproject",
+  },
 ];
 
 export const MAX_CHAT_MESSAGES = 200;

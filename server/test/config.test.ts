@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, isOriginAllowed, loadConfig, toIceServers } from "../src/config.js";
+import {
+  ConfigError,
+  isOriginAllowed,
+  loadConfig,
+  staticauthIceServer,
+  toIceServers,
+} from "../src/config.js";
 
 describe("loadConfig", () => {
   it("uses documented defaults when the environment is empty", () => {
@@ -219,11 +225,15 @@ describe("toIceServers", () => {
   });
 
   it("advertises the public TURN fallback when TURN is not configured", () => {
-    const servers = toIceServers({
-      stunUrls: ["stun:stun.example.com:3478"],
-      turn: null,
-      publicTurnFallback: true,
-    });
+    const now = 1_700_000_000;
+    const servers = toIceServers(
+      {
+        stunUrls: ["stun:stun.example.com:3478"],
+        turn: null,
+        publicTurnFallback: true,
+      },
+      now,
+    );
     expect(servers).toEqual([
       { urls: ["stun:stun.example.com:3478"] },
       {
@@ -236,7 +246,27 @@ describe("toIceServers", () => {
         username: "openrelayproject",
         credential: "openrelayproject",
       },
+      staticauthIceServer(now),
     ]);
+    // Static-auth entry: expiry username + HMAC credential, staticauth host.
+    expect(servers[2].username).toBe(String(now + 3600));
+    expect(servers[2].urls).toContain("turns:staticauth.openrelay.metered.ca:443");
+  });
+
+  it("accepts TURN_URL as an alias for TURN_URLS", () => {
+    const config = loadConfig({
+      TURN_URL: "turn:turn.example.com:3478",
+      TURN_USERNAME: "alice",
+      TURN_CREDENTIAL: "s3cret",
+    });
+    expect(config.turn).toEqual({
+      urls: ["turn:turn.example.com:3478"],
+      username: "alice",
+      credential: "s3cret",
+    });
+    expect(() =>
+      loadConfig({ TURN_URL: "turn:turn.example.com:3478" }),
+    ).toThrow(/TURN is partially configured/);
   });
 
   it("includes TURN credentials when configured (operator relay wins over the fallback)", () => {

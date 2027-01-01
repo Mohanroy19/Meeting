@@ -46,6 +46,21 @@ describe("ConnectivityDebugPanel", () => {
     expect(await screen.findByTestId("debug-ws-probe")).toHaveTextContent("failed");
   });
 
+  it("shows ICE/TURN server counts from the HTTP probe", async () => {
+    render(
+      <ConnectivityDebugPanel
+        apiBase="https://signal.example.com"
+        wsUrlValue="wss://signal.example.com/ws"
+        configError={null}
+        probeHttp={async () => ({ status: 200, error: null, totalServers: 3, turnServers: 2 })}
+        probeWs={async () => "connected"}
+      />,
+    );
+    expect(await screen.findByTestId("debug-http-probe")).toHaveTextContent(
+      "HTTP 200 (3 ICE servers, 2 TURN)",
+    );
+  });
+
   it("re-runs probes when Run check is clicked", async () => {
     const user = userEvent.setup();
     const probeHttp = vi.fn(async () => ({ status: 503, error: "HTTP 503" }));

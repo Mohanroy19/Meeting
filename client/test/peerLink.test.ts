@@ -219,8 +219,38 @@ describe("PeerLink: initiator negotiation", () => {
 
     const diagnostics = link.getDiagnostics();
     expect(diagnostics).toContain("ICE disconnected");
+    expect(diagnostics).toContain("gathering");
     expect(diagnostics).toContain("local candidates: host 1, srflx 1");
     expect(diagnostics).toContain("remote candidates: host 1");
+  });
+
+  it("re-gathers with an ICE restart when late ICE servers arrive on an unconnected initiator link", async () => {
+    const { link, pc, calls } = createHarness({ role: "initiator", localStream: avStream() });
+    await flushMicrotasks();
+    expect(pc.createOfferCalls).toEqual([undefined]);
+    // Simulate the initial offer/answer exchange having completed.
+    pc.signalingState = "stable";
+
+    const lateServers: RTCIceServer[] = [{ urls: "turn:turn.example.test", username: "u", credential: "c" }];
+    link.updateIceServers(lateServers);
+    await flushMicrotasks();
+
+    expect(pc.setConfigurationCalls).toEqual([{ iceServers: lateServers }]);
+    // setConfiguration alone does not re-gather: an iceRestart offer follows.
+    expect(pc.createOfferCalls).toEqual([undefined, { iceRestart: true }]);
+    expect(calls.offers).toHaveLength(2);
+  });
+
+  it("asks for a restart instead of offering when late ICE servers arrive on an answerer link", async () => {
+    const { link, calls } = createHarness({
+      role: "answerer",
+      localStream: avStream(),
+      iceServers: ICE_SERVERS,
+    });
+    await flushMicrotasks();
+    link.updateIceServers(ICE_SERVERS);
+    expect(calls.restartRequests).toBe(1);
+    expect(calls.offers).toEqual([]);
   });
 
   it("attaches a camera acquired mid-call to the recvonly transceiver and sends a fresh offer", async () => {
